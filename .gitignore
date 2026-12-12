@@ -155,3 +155,15 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Private deployment notes — never commit real host details
+*.local.md
+Docs/OpenCode/BigPickle/07-DEPLOYMENT.local.md
+
+# Deployment staging.
+# `Deploy/opt/` holds read-only archives of the live server and may contain
+# private host data — never commit it.
+# Versioned product bundles directly under Deploy (Deploy/comsit_v01, ...) are tracked.
+Deploy/*
+!Deploy/README.md
+!Deploy/comsit_v*/

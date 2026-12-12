@@ -13,6 +13,12 @@ automation where automation is honest, and marks the places where only real hard
 | Manual device | Real phones/headsets | Display picker, gyro, iOS audio, WebXR, gamepad, real NAT/TURN | Every release |
 | Performance | `getStats` + OS metrics | Host CPU/upload, relay cost, Auto behaviour | Each milestone |
 
+> **Runtime split:** production runs an **older pinned Node** that may not include `node:test`.
+> The tools above are for dev/CI on a newer Node. Keep server code compatible with the
+> production runtime (CommonJS, no modern-only syntax), and do not run `node --test` in
+> production. If on-server smoke tests are needed, use a compatible runner rather than changing
+> the runtime. Exact versions are in the gitignored local deployment file.
+
 ## Unit tests (highest value first)
 
 **Validation / normalization**
@@ -148,7 +154,7 @@ Budgets are starting points, not product promises; tune after first measurements
 
 ## CI plan
 
-- `npm test` — unit + protocol on every push (Linux, Node 20).
+- `npm test` — unit + protocol on every push (Linux, newer Node; production stays on its older pinned runtime).
 - `npm run test:e2e` — Chromium headless on PRs (may be skipped for docs-only changes).
 - On failure: save Playwright trace/screenshot/video; no user data (fake names only).
 - Release: manual matrix + performance sheet + v1 acceptance checklist.

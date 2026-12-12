@@ -2,8 +2,13 @@
 
 Status: **accepted 2026-12-11.** Daven accepted the review fixes and defaults; these are the
 working baseline. Reopen an item only by explicit decision and update the register. Q-011
-(deployment target/domain) still needs real-world input. See
+(deployment) is now verified in [07-DEPLOYMENT.md](07-DEPLOYMENT.md). See
 [06-RISKS-AND-QUESTIONS.md](06-RISKS-AND-QUESTIONS.md).
+
+> The production site currently runs Meta AI's **sample mesh voice prototype** to prove the
+> deployment leg only. It is not this design; do not treat its mesh signaling as a decision.
+> Real host details are kept in a gitignored local file; see
+> [07-DEPLOYMENT.md](07-DEPLOYMENT.md).
 
 ## Decision register
 
@@ -23,13 +28,15 @@ working baseline. Reopen an item only by explicit decision and update the regist
 | D-012 | **Opaque server-generated peer IDs; no PII.** Names are display-only. | Avoids identity/database drift. |
 | D-013 | **No persistence.** Restart ends all rooms. No DB, Redis, files, analytics, or content storage. | Matches product. |
 | D-014 | **Logging allowlist only:** timestamp, level, error class, scrubbed message, connection/room counts. Never room, code, name, peer ID, IP, SDP, or media content. | Meets "no logging of user activity" while keeping operations possible. |
-| D-015 | **Vanilla ES modules + Vite for dev/build; Node 20+ + `ws` for the server; `node:test` for unit tests.** JSDoc types in `shared/`. | Stays "no heavy framework"; gives a dev server and one build step. |
-| D-016 | **Caddy/nginx TLS in front; coturn UDP-only with short-lived credentials issued by the relay.** No TURN TCP. | Abuse/cost protection without adding app accounts. |
+| D-015 | **Plain ES2019 client served from `public/`; CommonJS server using the production-pinned Express and `ws` majors.** Unit tests run on a newer Node on dev/CI, not on the production runtime. JSDoc types in `shared/`. | Matches the fixed production stack. A build step is optional; avoid tooling that needs a newer Node than production. |
+| D-016 | **TLS reverse proxy in front; coturn UDP-only with short-lived credentials issued by the relay.** No TURN TCP. | TLS is terminated by the host's proxy; abuse/cost protection without adding app accounts. |
 | D-017 | **Capacity target: 1 host + up to 10 guests per room.** Design and load-test for 10; optimize for 2–6. | Small family rooms; explicit limit for testing. |
 | D-018 | **Avatar builder in v1** (2D static parts), rendered as a canvas texture. 3D billboard/hand cubes are v2. | 2D-only mode needs avatars to be social; don't leave it to the last phase. |
 | D-019 | **State sync uses two DataChannels per pair:** `control` (reliable, ordered) and `state` (unreliable, unordered). WebSocket carries signaling only. | Pose at 10–15 Hz must not head-of-line block control messages. |
 | D-020 | **Seats are assigned by the host** and included in the roster; 2D-only peers occupy a seat but send no pose. | Prevents two avatars sharing a seat; static figures are intentional. |
 | D-021 | **A host that cannot actually cast releases the room automatically.** A local self-check runs before `create`; any post-create capture failure (track ended, no live video track) sends `leave` with `reason: "host-failed"`. The server deletes the room and frees the key; guests return to title with Name/Room/Code filled. **No auto-promotion.** | A dead room key must never linger. Anyone can rejoin and become host through the normal test. Auto-promotion would break the "first host, no recovery" rule. |
+| D-022 | **Single-origin deployment.** One Node process serves the client from `public/` and WSS at `/ws`, bound to loopback behind the host's TLS reverse proxy and process manager; no separate static host. Media stays P2P/TURN. | Verified deployment shape; removes cross-origin/CORS/cert split. The prototype's mesh signaling is not adopted. Exact host details are kept locally, not in git. |
+| D-023 | **The production runtime is fixed** and cannot be upgraded in this project's scope (no kernel, host, or Docker changes). Code, dependencies, test runners, and build tooling must stay compatible with its pinned versions. | Product code must fit the host that exists. Exact versions and constraints are in the gitignored local deployment file. |
 
 ---
 
@@ -272,7 +279,11 @@ Peer: {
 
 ```
 comsit/
-  package.json                # single root; Vite + ws; node:test
+  package.json                # single root; pinned Express + ws; tests on newer Node dev/CI
+  server.js                   # entry: HTTP static + WSS
+  server/
+    rooms.js, router.js, config.js
+    test/rooms.test.js, names.test.js, protocol.test.js
   client/
     index.html
     src/
@@ -285,14 +296,22 @@ comsit/
       modes/flat2d.js
       modes/immersive.js, cardboard.js, webxr.js   # v2 stubs
     assets/
-  server/
-    src/index.js, rooms.js, router.js, config.js
-    test/rooms.test.js, names.test.js, protocol.test.js
+  public/                     # static client served by server.js (no-build preferred)
   shared/
     protocol.js, validation.js, constants.js, copy.js, stateFormat.js
   test/e2e/
+  Deploy/
+    README.md                 # how to build and upload a bundle
+    comsit_v01/               # tracked, self-contained deploy bundle (contents uploaded manually)
+    opt/                      # gitignored read-only archives of the live server
   Docs/
 ```
+
+In production the deployed layout is flat, as in [07-DEPLOYMENT.md](07-DEPLOYMENT.md): the app
+entry, `public/`, `shared/`, dependencies, and `package.json` sit together. The server imports
+`shared/` at runtime, so it ships alongside the entry file. If a bundler is used, build on
+dev/CI and deploy only `public/`; do not add a build step that needs a newer Node than
+production.
 
 Why this differs from the archive's layout: a single root `package.json` avoids workspace
 overhead for a two-target project; `shared/` is imported by both client and server so protocol

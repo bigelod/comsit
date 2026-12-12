@@ -3,9 +3,11 @@
 ## Status (2026-12-11)
 
 Daven accepted the review fixes and the defaults below. They are now the working baseline.
-Q-011 (deployment target/domain) is the only item that still needs real-world input before
-deploy. **D-021** was added from Daven's suggestion: a host that cannot actually cast releases
-the room automatically so the key is free for someone else to host.
+Deployment is **verified** in [07-DEPLOYMENT.md](07-DEPLOYMENT.md); the real host details are
+kept in a gitignored local file, not in this repo. The live app is Meta AI's **sample mesh voice
+prototype** — a deployment/connectivity proof, not the product design in this note set.
+**D-021** was added from Daven's suggestion: a host that cannot actually cast releases the room
+automatically so the key is free for someone else to host.
 
 ## Decisions needed before M0
 
@@ -25,10 +27,10 @@ Second wave (needed before M2):
 | --- | --- | --- |
 | **Q-006** | Does the **host have a microphone**? | **Yes, with its own Mute me**, echo cancellation on, warning to use headphones. If we want the absolute minimum, defer host mic to v1.1. |
 | **Q-007** | Is **v1 flat 2D only**, with immersive/Cardboard/WebXR strictly v2? | **Yes.** The archive's own acceptance section says immersive is v2. |
-| **Q-008** | Build tooling: plain no-build ES modules, or Vite? | **Vite + vanilla ES modules + JSDoc.** It stays framework-free; Vite only dev-serves and bundles. |
+| **Q-008** | Build tooling: plain no-build ES modules, or Vite? | **Plain no-build ES2019 served from `public/`.** The production runtime is older and may not support current build tooling. If a build is ever needed, build on dev/CI and deploy only `public/`. |
 | **Q-009** | Maximum room size? | **1 host + 10 guests**, optimize for 2–6. Matches deployment doc's 2–10. |
-| **Q-010** | TURN approach? | **Self-hosted coturn, UDP only, short-lived credentials** issued by the relay. No open/static TURN; abuse costs real money. |
-| **Q-011** | Deployment target, domain(s), and who runs it? | **Need input.** Default plan: one small VPS, Caddy for HTTPS/WSS, `app.` + `relay.` subdomains, coturn on 3478/udp + relay port range. |
+| **Q-010** | TURN approach? | **Self-hosted coturn, UDP only, short-lived credentials** issued by the relay. No open/static TURN; abuse costs real money. The live prototype is STUN-only, so this is still pending before public release. |
+| **Q-011** | Deployment target, domain(s), and who runs it? | **Verified:** single origin on a private shared portfolio host. The exact domain, address, OS, proxy, runtime versions, paths, and certificate details are kept in the gitignored local deployment file, not here. Guiding rules: the app host gets its own scoped vhost/cert; the other site on the shared parent domain stays untouched; no catch-all redirect, no wildcard cert, no global HSTS. Remote commands still need explicit access. See [07-DEPLOYMENT.md](07-DEPLOYMENT.md). |
 | **Q-012** | Who controls quality: host picker, host Auto, or guest Auto? | **Host owns the sender.** Host picker is the ceiling; guest Auto is a stats report; host applies High↔Low with hysteresis. See D-009. |
 | **Q-013** | Avatar builder in v1? | **Yes.** 2D static parts are needed for flat mode; 3D billboard/hand cubes are v2. |
 | **Q-014** | Where does pose/state travel? | **P2P DataChannel** (`control` reliable, `state` unreliable); WebSocket is signaling only. See D-019. |
@@ -65,10 +67,16 @@ Second wave (needed before M2):
 | RK-20 | Server memory DoS via many empty rooms/connections | Low | Medium | Connection/room caps, heartbeat cleanup, idle room timeout. |
 | RK-21 | Host self-check false negative: a valid static/slow screen or a browser that never fires `requestVideoFrameCallback` blocks a capable host | Medium | Medium | 2 s timeout; fall back to live track + non-zero dimensions when rVFC is unavailable; never use "no new frames" as a post-create failure; manual browser matrix. |
 | RK-22 | Auto-release race: host track dies while a guest is mid-offer or mid-hide | Low | Medium | Server close is idempotent; guests tolerate `room-closed` at any point; E2E-18 covers mid-room failure. |
+| RK-23 | Production runtime is fixed and cannot be upgraded in scope; dependency/tooling compatibility and missing upstream fixes are accepted risks | High | Medium | Pin code and dependencies to majors supported by that runtime; keep the app on loopback behind the proxy; minimize/pin dependencies; test on a newer Node dev/CI; document the acceptance. Exact versions are in the local deployment file. |
+| RK-24 | The live sample prototype is mistaken for the product and its mesh/room-only model leaks into the build | Medium | High | Label it as a deployment proof in `02`/`06`/`07`; do not copy its signaling; replace it only after the product server passes M0/M1 checks. |
+| RK-25 | Legacy reverse-proxy WebSocket handling drops long-lived `/ws` connections or misroutes `/` first | Medium | Medium | Ensure the proxy's WebSocket module is enabled; route `/ws` before `/`; preserve the host header; heartbeat + clean reconnect; verify in devtools and the proxy's config dump. |
 
 ## Assumptions I am working under
 
-1. The repo is greenfield: no application code exists outside `Docs/`.
+1. The **product** is greenfield: no product application code exists outside `Docs/`. A small
+   Meta AI **sample prototype** is deployed to a private portfolio host; it proves DNS, TLS,
+   the reverse proxy, process supervision, and WSS, but it is not the product and its signaling
+   is not adopted.
 2. The host is the only media source. There is no file upload, no media library, no chat.
 3. Room + Code are shared out-of-band; the app never displays a room list.
 4. Everyone has a modern WebRTC browser and can reach STUN/TURN over UDP. UDP-blocked
@@ -81,6 +89,13 @@ Second wave (needed before M2):
    report capture failure (`leave host-failed`). A host that lies or hangs still falls back to
    normal socket-close cleanup.
 10. A failed host frees the key; nobody is auto-promoted. A guest must tap Join again to host.
+11. The app shares a host with another, unrelated site on the same parent domain; the app is an
+    additional vhost only. The other site's routing, certificates, and redirects must not change.
+12. The production runtime is a fixed legacy stack. Code, dependencies, and build tooling must
+    stay compatible; tests run on a newer Node on dev/CI. Exact versions are in the local file.
+13. The production directory is a deploy target. The repo is the source of truth. Product builds
+    are tracked as `Deploy/comsit_vNN/` bundles and uploaded manually; the deployed sample
+    prototype is preserved in the ignored `Deploy/opt/` archive and a local mirror, not committed.
 
 ## First build step
 

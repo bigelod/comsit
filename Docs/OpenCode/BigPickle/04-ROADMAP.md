@@ -28,7 +28,7 @@ M0 Foundation ─► M1 One-to-one video ─► M2 Audio + avatars ─► M3 Mul
 
 | # | Task | Notes |
 | --- | --- | --- |
-| M0.1 | Scaffold root `package.json`, Vite client, `server/`, `shared/` | Node 20+, `ws`, `node:test`; no framework |
+| M0.1 | Scaffold root `package.json`, no-build `public/` client, `server/`, `shared/` | Server compatible with the production runtime; pinned Express + `ws`; tests on newer Node dev/CI; no framework |
 | M0.2 | `shared/`: constants, validation, copy, protocol guards, binary state codec | Unit-tested |
 | M0.3 | Server: `hello`/`join`/`create`/`leave`, in-memory rooms, case-insensitive keys | Atomic create |
 | M0.4 | Server: username suffix, hidden set, room close (incl. `host-failed`), heartbeat, allowlist logging | Tests for race/names/close |
@@ -38,7 +38,9 @@ M0 Foundation ─► M1 One-to-one video ─► M2 Audio + avatars ─► M3 Mul
 
 **Exit:** two browser tabs can create/join the same room; first wins; second sees `became-guest`;
 duplicate names get `(1)`; a failed self-check creates no room/key; a host that fails after
-create frees the key; server unit tests green; no media needed yet.
+create frees the key; server unit tests green; no media needed yet. The deployment leg (DNS, TLS,
+reverse proxy, process manager, WSS) is already proven by the Meta AI sample prototype; M0
+replaces its signaling beside it, not its hosting.
 
 ## M1 — One-to-one video (flat 2D)
 
@@ -92,7 +94,7 @@ under the same name; host upload/CPU within budget; T9–T12, T21–T24 pass.
 | M4.1 | Playwright-Chromium e2e with fake media; CI unit + e2e | See `05-TESTING.md` |
 | M4.2 | Browser pass: Chrome/Edge/Firefox/Safari, Android/iOS | Manual matrix |
 | M4.3 | Accessibility pass: hit areas, contrast, focus, no hover-only | Elderly audience |
-| M4.4 | TLS (Caddy), WSS, coturn UDP with short-lived creds, firewall/docs | D-016 |
+| M4.4 | Single-origin deploy: build a tracked `Deploy/comsit_vNN/` bundle, upload manually via SFTP, run under the process manager, TLS reverse proxy scoped to the app host only, `public/` + `/ws`, coturn UDP with short-lived creds, firewall/docs; leave the other site on the shared parent domain untouched | D-016, D-022; exact host details in the local deployment file |
 | M4.5 | Staging deploy + TURN verification + failure UX | UDP-only by design |
 | M4.6 | v1 acceptance run (T1–T16, T21–T27, T37–T39) + performance P1/P4/P5 | Sign-off |
 
