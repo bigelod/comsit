@@ -289,3 +289,38 @@ media/auto-selected desktop capture, starts an in-process server, and drives thr
   selects/summary, 44px small buttons/avatar controls/remember row, canvas/video ARIA labels.
   `.gitignore` now excludes all `Deploy/*` bundles except `Deploy/README.md` per Daven decision.
   Bundle/target synced.
+- **Guest mic Android/Chrome hardening 2026-12-15:** guest offer now negotiates the mic
+  `sendonly` transceiver with a silent WebAudio destination placeholder track (then `replaceTrack`s
+  the real mic) so browsers that struggle with replacing a track on a trackless sendonly sender
+  still transmit. Host local monitoring of guest mics now uses hidden native `<audio>` elements
+  per guest (gesture-retry if autoplay blocks) instead of Web Audio `context.destination`; Web Audio
+  graph remains for per-guest outgoing mixes. Browser smoke adds WebRTC stats assertion that guest
+  mic packets are sent by guest and received by host plus presence of host `.host-guest-audio`
+  element. 74 tests + smoke pass; local bundle/target synced (uncommitted after checkpoint).
+- **Immersive avatar preview 2026-12-15:** `Avatar.drawImmersiveAvatar()` added (canvas 96×120
+  under a labeled `Immersive Preview` card below Randomize in the avatar builder): scaled head/face
+  in front of one long generic rounded-rectangle torso (shirt color regardless of gender), floating
+  hands same skin color as face; back long hair behind torso/head. 2D preview/refactored head
+  drawing shares helpers; unit test verifies both draw paths; browser smoke checks immersive
+  preview label/canvas renders (non-empty data URL). 74 tests + smoke pass; bundle/target synced
+  (uncommitted).
+- **Android camera-switch fix 2026-12-15:** camera switch now stops the current camera stream
+  before requesting the new facing mode (many Android devices only allow one open camera at a
+  time), requests `facingMode` `{exact}` first with ideal fallback, and restores the previous
+  camera (or ends host-failed if restoration fails) on switch failure. Browser smoke verifies a
+  new camera track id replaces the old one while guest video continues. 74 tests + smoke pass;
+  bundle/target synced (uncommitted).
+- **Code field privacy toggle 2026-12-15:** Code input is `type=password` hidden by default with
+  an eye SVG button (`#toggle-code`, 44px, aria-label Show code/Hide code, aria-pressed) that
+  toggles text/password and eye slash visibility. Visibility resets to hidden on NO/clear,
+  title reset, and initial load. Browser smoke checks default hidden, reveal, and hide again.
+  74 tests + smoke pass; bundle/target synced (uncommitted).
+- **Privacy-mode adjustment + host confirmations 2026-12-15:** privacy mode now only blanks
+  host outgoing video (black canvas/track) and no longer touches content/host mic audio; guest
+  overlay shows `HOST HAS PAUSED STREAMING` via `{t:'privacy', on}` control messages (sent on
+  toggle and channel open). Host `Stop sharing` and `Leave` now open a YES/NO confirmation dialog
+  (`Leave??This will close the room for everyone.` / `Stop sharing??This will close the room for
+  everyone.`), with cancel on NO/Escape and focus handling; guests leave without confirmation.
+  Browser smoke updated to assert host mic stays live during privacy, guest paused overlay
+  text/toggle, both confirmation dialogs cancel, leave YES and stop-sharing YES close rooms.
+  74 tests + smoke pass; bundle/target synced (uncommitted).

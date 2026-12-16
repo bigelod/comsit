@@ -114,37 +114,15 @@
     });
   }
 
-  function drawAvatar(canvas, raw) {
-    if (!canvas || typeof canvas.getContext !== 'function') return;
-    var avatar = sanitize(raw);
-    var ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    var w = canvas.width;
-    var h = canvas.height;
-    var size = Math.min(w, h);
-    var scale = size / 100;
-    ctx.save();
-    ctx.clearRect(0, 0, w, h);
-    ctx.translate((w - 100 * scale) / 2, (h - 100 * scale) / 2);
-    ctx.scale(scale, scale);
-
-    // Long hair is the back layer: head and shoulders are drawn in front of its bottom half.
-    if (avatar.hairStyle === 'long') {
-      ctx.fillStyle = avatar.hairColor;
-      ellipse(ctx, 50, 45, 36, 42);
-      ctx.fill();
-    }
-
-    // Shirt / shoulders (in front of long hair)
-    ctx.fillStyle = avatar.shirt;
-    ellipse(ctx, 50, 96, 32, 24);
+  function drawLongHairBack(ctx, avatar) {
+    if (avatar.hairStyle !== 'long') return;
+    ctx.fillStyle = avatar.hairColor;
+    ellipse(ctx, 50, 45, 36, 42);
     ctx.fill();
+  }
 
-    // Neck (in front of long hair)
-    ctx.fillStyle = avatar.skin;
-    ctx.fillRect(43, 63, 14, 14);
-
-    // Head (in front of long hair)
+  function drawHeadAndFace(ctx, avatar) {
+    // Head
     ctx.fillStyle = avatar.skin;
     if (avatar.head === 'oval') {
       ellipse(ctx, 50, 44, 28, 35);
@@ -295,6 +273,97 @@
         ctx.fill();
       }
     }
+  }
+
+  function drawAvatar(canvas, raw) {
+    if (!canvas || typeof canvas.getContext !== 'function') return;
+    var avatar = sanitize(raw);
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    var w = canvas.width;
+    var h = canvas.height;
+    var size = Math.min(w, h);
+    var scale = size / 100;
+    ctx.save();
+    ctx.clearRect(0, 0, w, h);
+    ctx.translate((w - 100 * scale) / 2, (h - 100 * scale) / 2);
+    ctx.scale(scale, scale);
+
+    // Long hair is the back layer: head and shoulders are drawn in front of its bottom half.
+    drawLongHairBack(ctx, avatar);
+
+    // Shirt / shoulders (in front of long hair)
+    ctx.fillStyle = avatar.shirt;
+    ellipse(ctx, 50, 96, 32, 24);
+    ctx.fill();
+
+    // Neck (in front of long hair)
+    ctx.fillStyle = avatar.skin;
+    ctx.fillRect(43, 63, 14, 14);
+
+    drawHeadAndFace(ctx, avatar);
+    ctx.restore();
+  }
+
+  function roundedRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function applyImmersiveHeadTransform(ctx) {
+    ctx.translate(50, 35);
+    ctx.scale(0.7, 0.7);
+    ctx.translate(-50, -44);
+  }
+
+  // Immersive/3D-mode preview: head in front of one long generic torso, floating hands in skin color.
+  function drawImmersiveAvatar(canvas, raw) {
+    if (!canvas || typeof canvas.getContext !== 'function') return;
+    var avatar = sanitize(raw);
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    var w = canvas.width;
+    var h = canvas.height;
+    var baseW = 100;
+    var baseH = 125;
+    var scale = Math.min(w / baseW, h / baseH);
+    ctx.save();
+    ctx.clearRect(0, 0, w, h);
+    ctx.translate((w - baseW * scale) / 2, (h - baseH * scale) / 2);
+    ctx.scale(scale, scale);
+
+    // Long hair behind torso and head.
+    ctx.save();
+    applyImmersiveHeadTransform(ctx);
+    drawLongHairBack(ctx, avatar);
+    ctx.restore();
+
+    // One long generic torso shape regardless of gender.
+    ctx.fillStyle = avatar.shirt;
+    roundedRect(ctx, 35, 56, 30, 58, 12);
+    ctx.fill();
+
+    // Floating hands, same skin color as face.
+    ctx.fillStyle = avatar.skin;
+    ellipse(ctx, 23, 70, 6.5, 6.5);
+    ctx.fill();
+    ellipse(ctx, 77, 70, 6.5, 6.5);
+    ctx.fill();
+
+    // Head and face.
+    ctx.save();
+    applyImmersiveHeadTransform(ctx);
+    drawHeadAndFace(ctx, avatar);
+    ctx.restore();
 
     ctx.restore();
   }
@@ -306,6 +375,7 @@
     defaults: defaults,
     sanitize: sanitize,
     randomize: randomize,
-    drawAvatar: drawAvatar
+    drawAvatar: drawAvatar,
+    drawImmersiveAvatar: drawImmersiveAvatar
   };
 }));

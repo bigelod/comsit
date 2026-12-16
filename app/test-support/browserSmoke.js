@@ -120,6 +120,10 @@ class Page {
     await this.send('Runtime.enable');
   }
 
+  async addInitScript(source) {
+    await this.send('Page.addScriptToEvaluateOnNewDocument', { source: source });
+  }
+
   async navigate(url) {
     await this.send('Page.navigate', { url });
     const deadline = Date.now() + 10000;
@@ -197,9 +201,46 @@ async function main() {
     await guest.open();
     await host.init();
     await guest.init();
+    const recordPcsScript = `
+      (function () {
+        var Orig = window.RTCPeerConnection;
+        window.__comsitPcs = [];
+        window.RTCPeerConnection = function (config) {
+          var pc = new Orig(config);
+          window.__comsitPcs.push(pc);
+          return pc;
+        };
+        window.RTCPeerConnection.prototype = Orig.prototype;
+      })();
+    `;
+    await host.addInitScript(recordPcsScript);
+    await guest.addInitScript(recordPcsScript);
 
     await host.navigate(serverUrl);
     await guest.navigate(serverUrl);
+
+    const codeHiddenInitially = await host.evaluate(`({
+      type: document.getElementById('code').type,
+      pressed: document.getElementById('toggle-code').getAttribute('aria-pressed'),
+      label: document.getElementById('toggle-code').getAttribute('aria-label')
+    })`);
+    if (codeHiddenInitially.type !== 'password' || codeHiddenInitially.pressed !== 'false' || codeHiddenInitially.label !== 'Show code') {
+      throw new Error('Code should be hidden by default with Show code toggle: ' + JSON.stringify(codeHiddenInitially));
+    }
+    await host.evaluate("document.getElementById('toggle-code').click()");
+    const codeShown = await host.evaluate(`({
+      type: document.getElementById('code').type,
+      pressed: document.getElementById('toggle-code').getAttribute('aria-pressed'),
+      label: document.getElementById('toggle-code').getAttribute('aria-label')
+    })`);
+    if (codeShown.type !== 'text' || codeShown.pressed !== 'true' || codeShown.label !== 'Hide code') {
+      throw new Error('Code toggle should reveal code: ' + JSON.stringify(codeShown));
+    }
+    await host.evaluate("document.getElementById('toggle-code').click()");
+    if (await host.evaluate("document.getElementById('code').type") !== 'password') {
+      throw new Error('Code toggle should hide code again');
+    }
+    console.log('OK code show/hide toggle');
 
     const legalText = await host.evaluate("document.getElementById('legal').textContent");
     if (legalText.indexOf('Only share content you have the right to share.') < 0 ||
@@ -263,10 +304,14 @@ async function main() {
     }
     await host.evaluate("document.getElementById('privacy').click()");
     await host.waitFor("document.getElementById('privacy').textContent === 'Privacy mode: On'", 'privacy on', 5000);
-    await host.waitFor("document.getElementById('host-mic').textContent === 'Mic off'", 'host mic label during privacy', 5000);
+    if (await host.evaluate("document.getElementById('host-mic').textContent") !== 'Mute me') {
+      throw new Error('Privacy mode should not mute host mic');
+    }
     await host.evaluate("document.getElementById('privacy').click()");
     await host.waitFor("document.getElementById('privacy').textContent === 'Privacy mode: Off'", 'privacy off', 5000);
-    await host.waitFor("document.getElementById('host-mic').textContent === 'Mute me'", 'host mic restored after privacy', 5000);
+    if (await host.evaluate("document.getElementById('host-mic').textContent") !== 'Mute me') {
+      throw new Error('Host mic should stay live after privacy off');
+    }
     // A portrait/aspect desktop PC window must never show the mobile rotate gate.
     await host.send('Emulation.setDeviceMetricsOverride', { width: 600, height: 900, deviceScaleFactor: 1, mobile: false });
     await delay(150);
@@ -321,6 +366,39 @@ async function main() {
       })()
     `, 'guest receives host audio stream', 15000);
     console.log('OK guest mic toggle + host audio stream');
+
+    const collectAudioStats = function (page) {
+      return page.evaluate(`
+        (async function () {
+          var out = { outboundBytes: 0, inboundBytes: 0, outboundPackets: 0, inboundPackets: 0 };
+          var pcs = window.__comsitPcs || [];
+          for (var i = 0; i < pcs.length; i++) {
+            var stats = await pcs[i].getStats();
+            stats.forEach(function (r) {
+              if (r.type === 'outbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) {
+                out.outboundBytes += r.bytesSent || 0;
+                out.outboundPackets += r.packetsSent || 0;
+              }
+              if (r.type === 'inbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) {
+                out.inboundBytes += r.bytesReceived || 0;
+                out.inboundPackets += r.packetsReceived || 0;
+              }
+            });
+          }
+          return out;
+        })()
+      `);
+    };
+    await delay(1500);
+    const hostAudioStats = await collectAudioStats(host);
+    const guestAudioStats = await collectAudioStats(guest);
+    console.log('Audio stats host=', JSON.stringify(hostAudioStats), 'guest=', JSON.stringify(guestAudioStats));
+    if (hostAudioStats.inboundPackets <= 0 || guestAudioStats.outboundPackets <= 0) {
+      throw new Error('Guest mic audio is not flowing to host: host=' + JSON.stringify(hostAudioStats) + ' guest=' + JSON.stringify(guestAudioStats));
+    }
+    if (await host.evaluate("document.querySelector('audio.host-guest-audio') === null || !document.querySelector('audio.host-guest-audio').srcObject")) {
+      throw new Error('Host should play guest mic through a hidden audio element');
+    }
 
     // Roster sync: host sees both names, guest sees host tag.
     await host.waitFor("document.querySelectorAll('#roster li').length === 2", 'host roster 2');
@@ -378,10 +456,27 @@ async function main() {
     await guest2.waitFor("document.querySelectorAll('#roster li').length === 2", 'guest2 roster after hide', 10000);
     console.log('OK hide flow');
 
-    // Host stops sharing / leaves closes remaining guest.
+    // Host Stop sharing and Leave require YES/NO confirmation.
+    await host.evaluate("document.getElementById('stop-sharing').click()");
+    await host.waitFor("document.getElementById('confirm-dialog').hidden === false", 'stop sharing confirm', 5000);
+    if ((await host.evaluate("document.getElementById('confirm-text').textContent")).indexOf('close the room for everyone') < 0) {
+      throw new Error('Stop sharing confirm should mention closing room');
+    }
+    await host.evaluate("document.getElementById('confirm-no').click()");
+    await host.waitFor("document.getElementById('confirm-dialog').hidden === true && document.getElementById('room-screen').hidden === false", 'stop sharing cancel', 5000);
+
     await host.evaluate("document.getElementById('leave').click()");
+    await host.waitFor("document.getElementById('confirm-dialog').hidden === false", 'leave confirm', 5000);
+    if ((await host.evaluate("document.getElementById('confirm-text').textContent")).indexOf('Leave? This will close the room for everyone.') < 0) {
+      throw new Error('Leave confirm should mention closing room');
+    }
+    await host.evaluate("document.getElementById('confirm-no').click()");
+    await host.waitFor("document.getElementById('confirm-dialog').hidden === true && document.getElementById('room-screen').hidden === false", 'leave cancel', 5000);
+    await host.evaluate("document.getElementById('leave').click()");
+    await host.waitFor("document.getElementById('confirm-dialog').hidden === false", 'leave confirm again', 5000);
+    await host.evaluate("document.getElementById('confirm-yes').click()");
     await guest2.waitFor("!document.getElementById('title-screen').hidden && document.getElementById('status').textContent.length > 0", 'guest2 room closed', 10000);
-    console.log('OK room close');
+    console.log('OK host confirm dialogs + room close');
 
     // Mobile UA should choose camera host capture and stream to a guest.
     const mobileTarget = await newPageTarget(debugPort);
@@ -500,17 +595,26 @@ async function main() {
     const lumaBefore = await sampleGuestPixel();
     await mobile.evaluate("document.getElementById('privacy').click()");
     await mobile.waitFor("document.getElementById('privacy').textContent === 'Privacy mode: On'", 'mobile privacy on', 5000);
+    if (await mobile.evaluate("document.getElementById('host-mic').textContent") !== 'Mute me') {
+      throw new Error('Privacy mode should not mute host mic');
+    }
+    await guest2.waitFor("document.getElementById('guest-paused').hidden === false", 'guest paused overlay', 5000);
+    const pausedText = await guest2.evaluate("document.getElementById('guest-paused-text').textContent");
+    if (pausedText !== 'HOST HAS PAUSED STREAMING') throw new Error('Unexpected paused text: ' + pausedText);
     await delay(1000);
     const lumaAfter = await sampleGuestPixel();
     console.log('OK privacy black frames luma', lumaBefore.toFixed(1), '->', lumaAfter.toFixed(1));
     if (!(lumaAfter < 5)) throw new Error('Guest video should be black in privacy mode: ' + lumaAfter);
     await mobile.evaluate("document.getElementById('privacy').click()");
     await mobile.waitFor("document.getElementById('privacy').textContent === 'Privacy mode: Off'", 'mobile privacy off', 5000);
+    await guest2.waitFor("document.getElementById('guest-paused').hidden === true", 'guest paused overlay hidden', 5000);
     await delay(600);
     const lumaRestored = await sampleGuestPixel();
     if (!(lumaRestored > lumaAfter)) throw new Error('Guest video should resume after privacy mode: ' + lumaRestored);
+    const beforeSwitchTrack = await mobile.evaluate("document.getElementById('preview').srcObject.getVideoTracks()[0].id");
     await mobile.evaluate("document.getElementById('switch-camera').click()");
     await mobile.waitFor("document.getElementById('room-status').textContent === 'You are hosting'", 'camera switch complete', 10000);
+    await mobile.waitFor(`(function(){ var v=document.getElementById('preview'); return v.srcObject && v.srcObject.getVideoTracks()[0] && v.srcObject.getVideoTracks()[0].id !== ${JSON.stringify(beforeSwitchTrack)}; })()`, 'camera track replaced', 10000);
     await guest2.waitFor(`
       (function () {
         var v = document.getElementById('guest-video');
@@ -538,6 +642,11 @@ async function main() {
     }
     if (await firefox.evaluate("document.getElementById('remember-prefs').checked !== true")) {
       throw new Error('Remember checkbox should default to checked');
+    }
+    if (await firefox.evaluate("document.getElementById('immersive-preview-label').textContent") !== 'Immersive Preview' ||
+        await firefox.evaluate("document.getElementById('avatar-immersive-preview') === null") ||
+        await firefox.evaluate("document.getElementById('avatar-immersive-preview').toDataURL().length") < 100) {
+      throw new Error('Immersive avatar preview should render');
     }
     await firefox.evaluate("document.getElementById('avatar-randomize').click()");
     const randomizedPrefs = await firefox.evaluate("JSON.parse(localStorage.getItem('comsit.prefs.v1'))");
@@ -580,7 +689,14 @@ async function main() {
     await firefox.waitFor("document.getElementById('host-audio-warning').hidden === false", 'firefox audio warning again', 5000);
     await firefox.evaluate("document.getElementById('host-anyway').click()");
     await firefox.waitFor("!document.getElementById('room-screen').hidden && document.getElementById('room-status').textContent === 'You are hosting'", 'firefox host without sound', 15000);
-    await firefox.evaluate("document.getElementById('leave').click()");
+    await firefox.evaluate("document.getElementById('stop-sharing').click()");
+    await firefox.waitFor("document.getElementById('confirm-dialog').hidden === false", 'firefox stop confirm', 5000);
+    await firefox.evaluate("document.getElementById('confirm-no').click()");
+    await firefox.waitFor("document.getElementById('confirm-dialog').hidden === true && document.getElementById('room-screen').hidden === false", 'firefox stop cancel', 5000);
+    await firefox.evaluate("document.getElementById('stop-sharing').click()");
+    await firefox.waitFor("document.getElementById('confirm-dialog').hidden === false", 'firefox stop confirm again', 5000);
+    await firefox.evaluate("document.getElementById('confirm-yes').click()");
+    await firefox.waitFor("!document.getElementById('title-screen').hidden && document.getElementById('status').textContent.length > 0", 'firefox room closed', 10000);
     await firefox.navigate(serverUrl);
     if (await firefox.evaluate("document.getElementById('name').value") !== 'FoxHost' ||
         await firefox.evaluate("document.getElementById('avatar-hair-style').value") !== 'long' ||

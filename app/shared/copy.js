@@ -14,11 +14,14 @@
     tagline: 'Virtually sit together. No accounts.',
 
     avatarTitle: 'Avatar',
+    immersivePreview: 'Immersive Preview',
     randomizeAvatar: 'Randomize',
     rememberLabel: 'Remember username and avatar',
     nameLabel: 'Your name',
     roomLabel: 'Room',
     codeLabel: 'Code',
+    showCode: 'Show code',
+    hideCode: 'Hide code',
     fieldHint: 'Letters and numbers only, up to 24 characters.',
     join: 'Join / Sit down',
     joining: 'Looking for room...',
@@ -59,6 +62,7 @@
     legalAbuseEmail: 'fl5o3b2wp@mozmail.com',
 
     waitingForHost: 'Waiting for host video',
+    hostPaused: 'HOST HAS PAUSED STREAMING',
     videoFailed: 'Could not connect video. Try the same Wi-Fi network.',
     hosting: 'You are hosting',
     joinedAs: 'You joined as ',
@@ -69,6 +73,10 @@
 
     stopSharing: 'Stop sharing',
     leave: 'Leave',
+    confirmYes: 'YES',
+    confirmNo: 'NO',
+    confirmLeaveHost: 'Leave? This will close the room for everyone.',
+    confirmStopSharing: 'Stop sharing? This will close the room for everyone.',
     hide: 'Hide',
     privacyOff: 'Privacy mode: Off',
     privacyOn: 'Privacy mode: On',

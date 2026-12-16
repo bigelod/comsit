@@ -71,6 +71,7 @@ Notes:
 | Host→guest | `{ "t": "roster", "seq": n, "peers": [Peer...] }` | Implemented; sent on control open and on join/leave/hide changes; guests normalize/replace roster (fixes R-28). |
 | Host→guest | `{ "t": "quality", "target": 240\|360\|480\|720, "reason": "auto-low"\|"auto-high" }` | Implemented; informational on guest for now. |
 | Host→guest | `{ "t": "speaking", "id": "p_...", "speaking": true\|false }` | Implemented in audio milestone: host-side mic level detection broadcast to guests for roster speaking highlight. |
+| Host→guest | `{ "t": "privacy", "on": true\|false }` | Host privacy mode state; sent on change and when guest control channel opens; guest shows `HOST HAS PAUSED STREAMING` overlay while on. |
 | Guest→host | `{ "t": "avatar", "avatar": { ... } }` | Implemented with local prefs/avatars: client sends bounded sanitized avatar parts on control open; host stores on roster peer and broadcasts updated roster. |
 | Guest→host | `{ "t": "stats", "loss": n, "rtt": ms, "jitter": s, "kbps": n, "height": n, "fps": n, "framesDecoded": n }` | Implemented; guest sends using `getStats()` inbound video/candidate pair every ~2s after video arrives. |
 

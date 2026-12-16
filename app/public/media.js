@@ -196,23 +196,32 @@
     });
   }
 
-  function requestCameraStream(facingMode) {
-    var facing = facingMode === 'environment' ? 'environment' : 'user';
-    var constraints = {
+  function cameraConstraints(facing, exact) {
+    return {
       video: {
-        facingMode: facing,
+        facingMode: exact ? { exact: facing } : facing,
         width: { ideal: 1280 },
         height: { ideal: 720 },
         frameRate: { ideal: 30, max: 60 }
       },
       audio: false
     };
+  }
+
+  function isPermissionError(err) {
+    var name = err && err.name;
+    return name === 'NotAllowedError' || name === 'AbortError' || name === 'SecurityError';
+  }
+
+  function requestCameraStream(facingMode, exact) {
+    var facing = facingMode === 'environment' ? 'environment' : 'user';
     return Promise.resolve().then(function () {
-      return navigator.mediaDevices.getUserMedia(constraints);
+      return navigator.mediaDevices.getUserMedia(cameraConstraints(facing, exact === true));
     }).catch(function (err) {
-      var name = err && err.name;
-      if (name === 'NotAllowedError' || name === 'AbortError' || name === 'SecurityError') {
-        throw err;
+      if (isPermissionError(err)) throw err;
+      if (exact === true) {
+        // Retry with an ideal facing preference (some devices reject exact constraints).
+        return navigator.mediaDevices.getUserMedia(cameraConstraints(facing, false));
       }
       return navigator.mediaDevices.getUserMedia({ video: true, audio: false });
     });
@@ -260,10 +269,11 @@
   }
 
   // Used by a mobile camera host to switch between front ('user') and back ('environment').
-  function openCameraStream(facingMode) {
+  // Stop the old camera stream before calling this on devices that allow only one open camera.
+  function openCameraStream(facingMode, exact) {
     return Promise.resolve().then(function () {
       if (!supportsCameraCapture()) throw makeFailure('unsupported');
-      return requestCameraStream(facingMode);
+      return requestCameraStream(facingMode || 'user', exact !== false);
     }).then(function (stream) {
       return validateCapture({ stream: stream, mode: 'camera' });
     });

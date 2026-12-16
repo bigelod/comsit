@@ -18,11 +18,13 @@
     setText('app-title', copy.appTitle);
     setText('tagline', copy.tagline);
     setText('avatar-summary', copy.avatarTitle);
+    setText('immersive-preview-label', copy.immersivePreview);
     setText('avatar-randomize', copy.randomizeAvatar);
     setText('remember-label', copy.rememberLabel);
     setText('name-label', copy.nameLabel);
     setText('room-label', copy.roomLabel);
     setText('code-label', copy.codeLabel);
+    setCodeVisible(false);
     setText('field-hint', copy.fieldHint);
     setText('join', copy.join);
     setText('host-test-text', copy.testHosting);
@@ -32,6 +34,9 @@
     setText('host-anyway', copy.hostAnyway);
     setText('host-audio-cancel', copy.hostAudioCancel);
     setText('guest-waiting', copy.waitingForHost);
+    setText('guest-paused-text', copy.hostPaused);
+    setText('confirm-yes', copy.confirmYes);
+    setText('confirm-no', copy.confirmNo);
     setText('roster-title', copy.rosterTitle);
     setText('quality', copy.quality480);
     setText('switch-camera', copy.switchCamera);
@@ -113,6 +118,20 @@
     $('portrait-continue').addEventListener('click', function () {
       if (typeof handlers.onPortraitContinue === 'function') {
         handlers.onPortraitContinue();
+      }
+    });
+    $('toggle-code').addEventListener('click', toggleCodeVisibility);
+    $('confirm-yes').addEventListener('click', function () {
+      if (typeof handlers.onConfirmYes === 'function') handlers.onConfirmYes();
+    });
+    $('confirm-no').addEventListener('click', function () {
+      if (typeof handlers.onConfirmNo === 'function') handlers.onConfirmNo();
+    });
+    document.addEventListener('keydown', function (event) {
+      var dialog = $('confirm-dialog');
+      if (!dialog || dialog.hidden) return;
+      if (event.key === 'Escape' && typeof handlers.onConfirmNo === 'function') {
+        handlers.onConfirmNo();
       }
     });
     $('leave').addEventListener('click', handlers.onLeave);
@@ -233,6 +252,22 @@
     else document.body.classList.remove('ignore-portrait');
   }
 
+  function setCodeVisible(visible) {
+    var input = $('code');
+    var toggle = $('toggle-code');
+    if (!input || !toggle) return;
+    input.type = visible ? 'text' : 'password';
+    toggle.className = 'code-toggle' + (visible ? ' is-visible' : '');
+    toggle.setAttribute('aria-pressed', visible ? 'true' : 'false');
+    toggle.setAttribute('aria-label', visible ? copy.hideCode : copy.showCode);
+  }
+
+  function toggleCodeVisibility() {
+    var input = $('code');
+    if (!input) return;
+    setCodeVisible(input.type === 'password');
+  }
+
   function setMobileDevice(isMobile) {
     if (isMobile) document.body.classList.add('mobile-device');
     else document.body.classList.remove('mobile-device');
@@ -248,6 +283,34 @@
     if (!el) return;
     el.textContent = show ? (text || '') : '';
     el.hidden = !show;
+  }
+
+  function setHostPaused(paused) {
+    var overlay = $('guest-paused');
+    if (!overlay) return;
+    overlay.hidden = !paused;
+  }
+
+  var confirmReturnFocus = null;
+
+  function showConfirmDialog(text) {
+    var dialog = $('confirm-dialog');
+    if (!dialog) return;
+    confirmReturnFocus = document.activeElement || null;
+    setText('confirm-text', text || '');
+    dialog.hidden = false;
+    var no = $('confirm-no');
+    if (no && typeof no.focus === 'function') no.focus();
+  }
+
+  function hideConfirmDialog() {
+    var dialog = $('confirm-dialog');
+    if (!dialog) return;
+    dialog.hidden = true;
+    if (confirmReturnFocus && typeof confirmReturnFocus.focus === 'function') {
+      try { confirmReturnFocus.focus(); } catch (err) { /* ignore */ }
+    }
+    confirmReturnFocus = null;
   }
 
   function renderRoster(peers, selfId, options) {
@@ -411,6 +474,7 @@
     var code = $('code');
     if (room) room.value = '';
     if (code) code.value = '';
+    setCodeVisible(false);
     clearInvalid();
     if (room) room.focus();
   }
@@ -470,6 +534,8 @@
     setAvatarControl('avatar-shirt', a.shirt);
     var preview = $('avatar-preview');
     if (preview) Avatar.drawAvatar(preview, a);
+    var immersive = $('avatar-immersive-preview');
+    if (immersive && Avatar.drawImmersiveAvatar) Avatar.drawImmersiveAvatar(immersive, a);
   }
 
   function initAvatar(avatar, onChange) {
@@ -519,8 +585,12 @@
     showHostTest: showHostTest,
     showHostAudioWarning: showHostAudioWarning,
     showHostAudioStatus: showHostAudioStatus,
+    setHostPaused: setHostPaused,
+    showConfirmDialog: showConfirmDialog,
+    hideConfirmDialog: hideConfirmDialog,
     showSwitchCamera: showSwitchCamera,
     ignorePortrait: ignorePortrait,
+    setCodeVisible: setCodeVisible,
     setMobileDevice: setMobileDevice,
     renderRoster: renderRoster,
     setPreviewStream: setPreviewStream,

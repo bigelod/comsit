@@ -86,9 +86,15 @@ test('drawAvatar is a no-op without a canvas and sanitizes input', () => {
     fill() {},
     stroke() {},
     moveTo() {},
-    lineTo() {}
+    lineTo() {},
+    quadraticCurveTo() {}
   };
   const canvas = { width: 36, height: 36, getContext() { return fakeCtx; } };
   A.drawAvatar(canvas, A.defaults());
+  assert.ok(calls >= 1);
+
+  calls = 0;
+  assert.doesNotThrow(() => A.drawImmersiveAvatar(null, {}));
+  A.drawImmersiveAvatar({ width: 96, height: 120, getContext() { return fakeCtx; } }, A.defaults());
   assert.ok(calls >= 1);
 });

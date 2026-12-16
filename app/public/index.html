@@ -26,6 +26,10 @@
           <div class="avatar-preview-column">
             <canvas id="avatar-preview" class="avatar-preview" width="96" height="96" role="img" aria-label="Avatar preview"></canvas>
             <button id="avatar-randomize" class="button secondary small" type="button"></button>
+            <div class="avatar-immersive-card">
+              <div id="immersive-preview-label" class="avatar-preview-label"></div>
+              <canvas id="avatar-immersive-preview" class="avatar-immersive-preview" width="96" height="120" role="img" aria-label="Immersive preview"></canvas>
+            </div>
           </div>
           <div class="avatar-controls">
             <label class="avatar-field" for="avatar-head">Head
@@ -121,8 +125,17 @@
         </label>
         <label class="field" for="code">
           <span id="code-label" class="label"></span>
-          <input id="code" name="code" type="text" inputmode="text" autocomplete="off"
-                 autocapitalize="off" spellcheck="false" maxlength="24" required>
+          <div class="code-wrap">
+            <input id="code" name="code" type="password" inputmode="text" autocomplete="off"
+                   autocapitalize="off" spellcheck="false" maxlength="24" required>
+            <button id="toggle-code" class="code-toggle" type="button" aria-label="" aria-pressed="false">
+              <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
+                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="2"/>
+                <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/>
+                <line class="eye-slash" x1="4" y1="4" x2="20" y2="20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
         </label>
         <p id="field-hint" class="hint"></p>
         <p id="form-error" class="error" role="alert"></p>
@@ -167,6 +180,9 @@
       <div id="guest-area" class="stage guest-stage" hidden>
         <p id="guest-waiting" class="waiting"></p>
         <video id="guest-video" class="guest-video" muted autoplay playsinline hidden aria-label="Guest video"></video>
+        <div id="guest-paused" class="paused-overlay" hidden>
+          <span id="guest-paused-text"></span>
+        </div>
         <audio id="guest-audio" autoplay playsinline hidden></audio>
         <div id="guest-actions" class="stage-actions">
           <button id="guest-mic" class="button secondary" type="button"></button>
@@ -180,6 +196,16 @@
       </div>
 
       <button id="leave" class="button danger" type="button"></button>
+
+      <div id="confirm-dialog" class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-text" hidden>
+        <div class="confirm-card">
+          <p id="confirm-text" class="confirm-text"></p>
+          <div class="confirm-actions">
+            <button id="confirm-yes" class="button primary" type="button"></button>
+            <button id="confirm-no" class="button secondary" type="button"></button>
+          </div>
+        </div>
+      </div>
     </section>
 
     <footer id="legal" class="legal">

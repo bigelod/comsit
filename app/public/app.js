@@ -50,6 +50,8 @@
     cameraFacing: 'user',
     switchingCamera: false,
     privacyMode: false,
+    hostPaused: false,
+    confirmAction: null,
     hostMicStream: null,
     hostMicTrack: null,
     hostMicReady: false,
@@ -596,6 +598,8 @@
     state.autoLastChange = 0;
     state.rosterSeq = 0;
     state.privacyMode = false;
+    state.hostPaused = false;
+    state.confirmAction = null;
     state.speaking = {};
     state.hostMicStream = null;
     state.hostMicTrack = null;
@@ -611,6 +615,8 @@
     UI.setPreviewStream(session.stream);
     UI.setGuestVideoStream(null);
     UI.setGuestAudioStream(null);
+    UI.setHostPaused(false);
+    UI.hideConfirmDialog();
     UI.setQualityLabel(qualityCopy(state.qualitySetting));
     UI.showSwitchCamera(state.captureMode === 'camera');
     UI.setButtonText('privacy', copy.privacyOff);
@@ -657,6 +663,8 @@
     state.rosterSeq = 0;
     state.videoIssue = false;
     state.privacyMode = false;
+    state.hostPaused = false;
+    state.confirmAction = null;
     state.speaking = {};
     state.micStream = null;
     state.micTrack = null;
@@ -676,6 +684,8 @@
     UI.setPreviewStream(null);
     UI.setGuestVideoStream(null);
     UI.setGuestAudioStream(null);
+    UI.setHostPaused(false);
+    UI.hideConfirmDialog();
     UI.showSwitchCamera(false);
     UI.setButtonText('guest-mic', copy.micOff);
 
@@ -788,6 +798,7 @@
     channel.onopen = function () {
       if (entry.role === 'host' && state.role === 'host') {
         sendRosterToEntry(entry);
+        sendControl(entry, { t: 'privacy', on: state.privacyMode });
       } else if (entry.role === 'guest' && state.role === 'guest' && Avatar) {
         sendControl(entry, { t: 'avatar', avatar: Avatar.sanitize(state.avatar) });
       }
@@ -816,6 +827,11 @@
         UI.setSpeaking(msg.id, !!msg.speaking);
         return;
       }
+      if (entry.role === 'guest' && msg.t === 'privacy') {
+        state.hostPaused = !!msg.on;
+        UI.setHostPaused(state.hostPaused);
+        return;
+      }
       if (entry.role === 'host' && msg.t === 'avatar' && Avatar) {
         var peer = state.peers[entry.id];
         if (peer) {
@@ -828,6 +844,7 @@
     };
     if (channel.readyState === 'open' && entry.role === 'host' && state.role === 'host') {
       sendRosterToEntry(entry);
+      sendControl(entry, { t: 'privacy', on: state.privacyMode });
     } else if (channel.readyState === 'open' && entry.role === 'guest' && state.role === 'guest' && Avatar) {
       sendControl(entry, { t: 'avatar', avatar: Avatar.sanitize(state.avatar) });
     }
@@ -850,6 +867,17 @@
     for (var i = 0; i < ids.length; i++) {
       var entry = state.pcs[ids[i]];
       if (entry && entry.role === 'host') sendRosterToEntry(entry);
+    }
+  }
+
+  function broadcastPrivacy() {
+    if (state.role !== 'host') return;
+    var ids = Object.keys(state.pcs);
+    for (var i = 0; i < ids.length; i++) {
+      var entry = state.pcs[ids[i]];
+      if (entry && entry.role === 'host') {
+        sendControl(entry, { t: 'privacy', on: state.privacyMode });
+      }
     }
   }
 
@@ -971,6 +999,7 @@
       control: null,
       stateDc: null,
       micSender: null,
+      micPlaceholder: null,
       statsStarted: false,
       statsTimer: null,
       statsPrev: null
@@ -1013,7 +1042,17 @@
     try {
       pc.addTransceiver('video', { direction: 'recvonly' });
       pc.addTransceiver('audio', { direction: 'recvonly' });
-      var micTransceiver = pc.addTransceiver('audio', { direction: 'sendonly' });
+      var micTransceiver = null;
+      var micPlaceholder = Audio ? Audio.makeDestination() : null;
+      if (micPlaceholder && micPlaceholder.track) {
+        micTransceiver = pc.addTransceiver(micPlaceholder.track, {
+          direction: 'sendonly',
+          streams: [micPlaceholder.stream]
+        });
+        entry.micPlaceholder = micPlaceholder;
+      } else {
+        micTransceiver = pc.addTransceiver('audio', { direction: 'sendonly' });
+      }
       entry.micSender = micTransceiver.sender;
       var control = pc.createDataChannel('control', { ordered: true });
       entry.control = control;
@@ -1235,6 +1274,13 @@
       removeGuestAudio(id, true);
     }
     stopGuestStats(entry);
+    if (entry.micPlaceholder) {
+      try { entry.micPlaceholder.node.disconnect(); } catch (err) { /* ignore */ }
+      try {
+        if (entry.micPlaceholder.track) entry.micPlaceholder.track.stop();
+      } catch (err2) { /* ignore */ }
+      entry.micPlaceholder = null;
+    }
     if (entry.control) {
       try {
         entry.control.onopen = null;
@@ -1635,10 +1681,50 @@
       contentSource: null,
       hostMicSource: null,
       guestSources: {},
+      guestAudioElements: {},
       destinations: {},
       meters: {},
       timer: null
     };
+  }
+
+  function playLocalGuestAudio(id, stream) {
+    if (!state.audio || !stream) return;
+    var elements = state.audio.guestAudioElements;
+    var audio = elements[id];
+    if (!audio) {
+      audio = document.createElement('audio');
+      audio.className = 'host-guest-audio';
+      audio.autoplay = true;
+      audio.setAttribute('playsinline', '');
+      audio.style.display = 'none';
+      document.body.appendChild(audio);
+      elements[id] = audio;
+    }
+    audio.srcObject = stream;
+    var playing = audio.play();
+    if (playing && playing.catch) playing.catch(function () {
+      var retry = function () {
+        var current = elements[id];
+        if (current && current.srcObject) {
+          var p = current.play();
+          if (p && p.catch) p.catch(function () { /* ignore */ });
+        }
+      };
+      document.addEventListener('pointerdown', retry, { once: true });
+      document.addEventListener('touchstart', retry, { once: true });
+    });
+  }
+
+  function removeLocalGuestAudio(id) {
+    if (!state.audio) return;
+    var elements = state.audio.guestAudioElements;
+    var audio = elements[id];
+    if (!audio) return;
+    try { audio.pause(); } catch (err) { /* ignore */ }
+    audio.srcObject = null;
+    if (audio.parentNode) audio.parentNode.removeChild(audio);
+    delete elements[id];
   }
 
   function setupHostAudio() {
@@ -1709,19 +1795,19 @@
   function applyHostAudioGains() {
     if (!state.audio) return;
     if (Audio && state.audio.contentSource) {
-      Audio.setGain(state.audio.contentSource, state.privacyMode ? 0 : 1);
+      Audio.setGain(state.audio.contentSource, 1);
     }
     if (state.stream && typeof state.stream.getAudioTracks === 'function') {
       var tracks = state.stream.getAudioTracks();
       for (var i = 0; i < tracks.length; i++) {
-        try { tracks[i].enabled = !state.privacyMode; } catch (err) { /* ignore */ }
+        try { tracks[i].enabled = true; } catch (err) { /* ignore */ }
       }
     }
     applyHostMicState();
   }
 
   function applyHostMicState() {
-    var active = state.hostMicReady && !state.hostMicMuted && !state.privacyMode;
+    var active = state.hostMicReady && !state.hostMicMuted;
     if (state.hostMicTrack) {
       try { state.hostMicTrack.enabled = active; } catch (err) { /* ignore */ }
     }
@@ -1732,7 +1818,7 @@
 
   function updateMicButtons() {
     if (state.role === 'host') {
-      var hostLabel = (!state.hostMicReady || state.privacyMode)
+      var hostLabel = !state.hostMicReady
         ? copy.micOff
         : (state.hostMicMuted ? copy.unmute : copy.mute);
       UI.setButtonText('host-mic', hostLabel);
@@ -1805,9 +1891,10 @@
       delete state.audio.guestSources[entry.id];
     }
     var source = Audio.makeSource(entry.guestMicStream);
-    if (!source) return;
-    state.audio.guestSources[entry.id] = source;
-    Audio.playLocally(source);
+    if (source) {
+      state.audio.guestSources[entry.id] = source;
+    }
+    playLocalGuestAudio(entry.id, entry.guestMicStream);
     var track = entry.guestMicTrack ||
       (entry.guestMicStream.getAudioTracks ? entry.guestMicStream.getAudioTracks()[0] : null);
     registerMeter(entry.id, track);
@@ -1821,6 +1908,7 @@
       if (Audio) Audio.destroySource(source);
       delete state.audio.guestSources[id];
     }
+    removeLocalGuestAudio(id);
     removeMeter(id);
     setSpeaking(id, false);
     if (removeDestination) {
@@ -1870,7 +1958,7 @@
       var meter = state.audio.meters[id];
       if (!meter) continue;
       var speaking = meter.read() > 0.04;
-      if (id === state.selfId && (state.hostMicMuted || state.privacyMode || !state.hostMicReady)) {
+      if (id === state.selfId && (state.hostMicMuted || !state.hostMicReady)) {
         speaking = false;
       }
       setSpeaking(id, speaking);
@@ -1947,6 +2035,10 @@
       var guestIds = Object.keys(state.audio.guestSources);
       for (var g = 0; g < guestIds.length; g++) {
         if (Audio) Audio.destroySource(state.audio.guestSources[guestIds[g]]);
+      }
+      var audioElIds = Object.keys(state.audio.guestAudioElements);
+      for (var a = 0; a < audioElIds.length; a++) {
+        removeLocalGuestAudio(audioElIds[a]);
       }
       if (Audio) {
         if (state.audio.contentSource) Audio.destroySource(state.audio.contentSource);
@@ -2051,7 +2143,6 @@
       setupHostMic();
       return;
     }
-    if (state.privacyMode) return;
     state.hostMicMuted = !state.hostMicMuted;
     applyHostMicState();
     updateMicButtons();
@@ -2074,9 +2165,8 @@
     if (Audio) Audio.unlock();
     state.privacyMode = !state.privacyMode;
     UI.setButtonText('privacy', state.privacyMode ? copy.privacyOn : copy.privacyOff);
-    applyHostAudioGains();
     applyHostVideoOutgoingTrack();
-    updateMicButtons();
+    broadcastPrivacy();
   }
 
   // ---------------------------------------------------------------------------
@@ -2123,6 +2213,33 @@
     resetToTitle(statusText);
   }
 
+  function requestHostConfirm(action) {
+    if (!state.active || state.role !== 'host') return;
+    state.confirmAction = action;
+    UI.showConfirmDialog(action === 'leave' ? copy.confirmLeaveHost : copy.confirmStopSharing);
+  }
+
+  function onConfirmYes() {
+    if (!state.active || state.role !== 'host') {
+      UI.hideConfirmDialog();
+      state.confirmAction = null;
+      return;
+    }
+    var action = state.confirmAction;
+    state.confirmAction = null;
+    UI.hideConfirmDialog();
+    if (action === 'stop-sharing') {
+      endSession(copy.hostFailed, C.REASON.HOST_FAILED);
+    } else if (action === 'leave') {
+      endSession(copy.left, C.REASON.LEFT);
+    }
+  }
+
+  function onConfirmNo() {
+    state.confirmAction = null;
+    UI.hideConfirmDialog();
+  }
+
   function resetToTitle(statusText) {
     state.leaving = true;
     state.active = false;
@@ -2136,6 +2253,9 @@
     state.captureMode = null;
     state.cameraFacing = 'user';
     state.switchingCamera = false;
+    state.privacyMode = false;
+    state.hostPaused = false;
+    state.confirmAction = null;
     state.qualitySetting = QUALITY_DEFAULT;
     state.autoCeiling = 480;
     state.autoBadSince = 0;
@@ -2153,6 +2273,9 @@
     UI.setPreviewStream(null);
     UI.setGuestVideoStream(null);
     UI.setGuestAudioStream(null);
+    UI.setHostPaused(false);
+    UI.hideConfirmDialog();
+    UI.setCodeVisible(false);
     UI.showSwitchCamera(false);
     UI.showHostAudioWarning(false);
     UI.showHostAudioStatus(false);
@@ -2176,12 +2299,16 @@
       resetToTitle(copy.left);
       return;
     }
+    if (state.role === 'host') {
+      requestHostConfirm('leave');
+      return;
+    }
     endSession(copy.left, C.REASON.LEFT);
   }
 
   function onStopSharing() {
     if (!state.active || state.role !== 'host') return;
-    endSession(copy.hostFailed, C.REASON.HOST_FAILED);
+    requestHostConfirm('stop-sharing');
   }
 
   function onHidePeer(targetId) {
@@ -2217,52 +2344,77 @@
     UI.ignorePortrait(true);
   }
 
+  function applyCameraCapture(capture, facing) {
+    state.stream = capture.stream;
+    state.track = capture.track;
+    state.cameraFacing = facing;
+    state.switchingCamera = false;
+    attachTrackEndedHandler(capture.track);
+    UI.setPreviewStream(capture.stream);
+    var outgoing = hostOutgoingVideoTrack();
+    var entries = hostEntries();
+    var replacements = [];
+    for (var i = 0; i < entries.length; i++) {
+      (function (entry) {
+        if (!entry.videoSender) return;
+        replacements.push(entry.videoSender.replaceTrack(outgoing).then(function () {
+          entry.appliedTarget = 0;
+          return applySenderQuality(entry);
+        }).catch(function () { return null; }));
+      }(entries[i]));
+    }
+    return Promise.all(replacements);
+  }
+
   function onSwitchCamera() {
     if (!state.active || state.role !== 'host' || state.captureMode !== 'camera' || state.switchingCamera) {
       return;
     }
-    var nextFacing = state.cameraFacing === 'user' ? 'environment' : 'user';
+    var previousFacing = state.cameraFacing === 'environment' ? 'environment' : 'user';
+    var nextFacing = previousFacing === 'user' ? 'environment' : 'user';
     state.switchingCamera = true;
     UI.setRoomStatus(copy.switchingCamera);
 
-    Media.openCameraStream(nextFacing).then(function (capture) {
+    // Release the current camera first: many Android devices refuse to open a second
+    // camera while the first stream is still active.
+    var oldStream = state.stream;
+    detachTrack();
+    state.stream = null;
+    state.track = null;
+    if (oldStream) Media.stopStream(oldStream);
+
+    Media.openCameraStream(nextFacing, true).then(function (capture) {
       if (!state.active || state.role !== 'host') {
         Media.stopStream(capture.stream);
         state.switchingCamera = false;
         return null;
       }
-      var entries = hostEntries();
-      var replacements = [];
-      for (var i = 0; i < entries.length; i++) {
-        var entry = entries[i];
-        if (entry.videoSender) {
-          replacements.push(entry.videoSender.replaceTrack(state.privacyMode ? hostOutgoingVideoTrack() : capture.track));
-        }
-      }
-      return Promise.all(replacements).then(function () {
-        return capture;
+      return applyCameraCapture(capture, nextFacing).then(function () {
+        UI.setRoomStatus(state.baseStatus);
       });
-    }).then(function (capture) {
-      if (!capture) return;
-      var oldStream = state.stream;
-      detachTrack();
-      state.stream = capture.stream;
-      state.track = capture.track;
-      state.cameraFacing = nextFacing;
-      state.switchingCamera = false;
-      attachTrackEndedHandler(capture.track);
-      UI.setPreviewStream(capture.stream);
-      UI.setRoomStatus(state.baseStatus);
-      if (oldStream) Media.stopStream(oldStream);
-      var entries = hostEntries();
-      for (var i = 0; i < entries.length; i++) {
-        entries[i].appliedTarget = 0;
-        applySenderQuality(entries[i]);
-      }
     }).catch(function () {
-      state.switchingCamera = false;
-      UI.setRoomStatus(state.baseStatus);
-      flashRoomStatus(copy.cameraSwitchFailed, 2600);
+      if (!state.active || state.role !== 'host') {
+        state.switchingCamera = false;
+        return null;
+      }
+      // Try to reopen the previous camera if the switch failed.
+      return Media.openCameraStream(previousFacing, false).then(function (recovered) {
+        if (!state.active || state.role !== 'host') {
+          Media.stopStream(recovered.stream);
+          state.switchingCamera = false;
+          return null;
+        }
+        return applyCameraCapture(recovered, previousFacing).then(function () {
+          UI.setRoomStatus(state.baseStatus);
+          flashRoomStatus(copy.cameraSwitchFailed, 2600);
+        });
+      }).catch(function () {
+        state.switchingCamera = false;
+        UI.setRoomStatus(state.baseStatus);
+        if (state.active && state.role === 'host') {
+          endSession(copy.hostFailed, C.REASON.HOST_FAILED);
+        }
+      });
     });
   }
 
@@ -2278,6 +2430,8 @@
     onHostAnyway: onHostAnyway,
     onHostAudioCancel: onHostAudioCancel,
     onPortraitContinue: onPortraitContinue,
+    onConfirmYes: onConfirmYes,
+    onConfirmNo: onConfirmNo,
     onLeave: onLeave,
     onStopSharing: onStopSharing,
     onQuality: onQuality,
