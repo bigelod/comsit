@@ -96,6 +96,34 @@
 
     micOff: 'Mic off',
     mute: 'Mute me',
-    unmute: 'Unmute me'
+    unmute: 'Unmute me',
+
+    enterImmersive: 'Immersive theater',
+    exitImmersive: 'Flat 2D',
+    exitFlat: 'Flat 2D',
+    options: 'Options',
+    closeOptions: 'Close options',
+    emotes: 'Emotes',
+    stopEmote: 'Stop emote',
+    stand: 'Stand up',
+    standHint: 'Press SPACE to stand up',
+    xrMode: 'XR 3DOF',
+    xrModeExit: 'Exit XR',
+    xrModeOn: 'XR 3DOF mode on',
+    gyroDenied: 'Gyroscope permission denied',
+    gyroUnavailable: 'Gyroscope not available',
+    fullscreenExit: 'Exit fullscreen',
+    emoteWave: 'Wave hello',
+    emoteClap: 'Clap',
+    emoteCheer: 'Cheer',
+    emoteScared: 'Scared',
+    immersiveHintDesktop: 'WASD move · drag mouse to look · click a seat to sit · F fullscreen · E options · 1-4 emotes',
+    immersiveHintTouch: 'Left side: move · right side: drag to look · tap a seat to sit',
+    immersiveUnsupported: 'Immersive mode needs WebGL in this browser.',
+    controlPrefsTitle: 'Controller deadzones',
+    moveDeadzoneLabel: 'Movement deadzone',
+    lookDeadzoneLabel: 'Look / turn deadzone',
+    controlPrefsHint: 'Saved on this device for physical thumbsticks in immersive mode. Lower is more sensitive.',
+    vrAlwaysImmersive: 'VR is always immersive'
   };
 }));

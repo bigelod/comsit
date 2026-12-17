@@ -40,11 +40,10 @@
   }
 
   function isMobileLike() {
-    if (typeof navigator === 'undefined') return false;
-    var ua = navigator.userAgent || '';
-    if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
-    if (navigator.userAgentData && navigator.userAgentData.mobile) return true;
-    if (/Macintosh/i.test(ua) && navigator.maxTouchPoints && navigator.maxTouchPoints > 1) return true;
+    if (typeof window !== 'undefined' && window.Comsit && window.Comsit.deviceDetect &&
+        typeof window.Comsit.deviceDetect.isMobileLike === 'function') {
+      return window.Comsit.deviceDetect.isMobileLike();
+    }
     return false;
   }
 

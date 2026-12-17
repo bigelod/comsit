@@ -107,6 +107,23 @@
         </div>
       </details>
 
+      <details id="control-prefs" class="control-prefs">
+        <summary id="control-prefs-summary"></summary>
+        <div class="control-prefs-body">
+          <label class="pref-slider" for="pref-move-deadzone">
+            <span id="pref-move-label" class="pref-slider-label"></span>
+            <span id="pref-move-value" class="pref-slider-value"></span>
+            <input id="pref-move-deadzone" type="range" min="0" max="0.9" step="0.05" value="0.2">
+          </label>
+          <label class="pref-slider" for="pref-look-deadzone">
+            <span id="pref-look-label" class="pref-slider-label"></span>
+            <span id="pref-look-value" class="pref-slider-value"></span>
+            <input id="pref-look-deadzone" type="range" min="0" max="0.9" step="0.05" value="0.2">
+          </label>
+          <p id="pref-controls-hint" class="hint"></p>
+        </div>
+      </details>
+
       <label class="remember-field" for="remember-prefs">
         <input id="remember-prefs" type="checkbox" checked>
         <span id="remember-label"></span>
@@ -172,6 +189,7 @@
           <button id="quality" class="button secondary" type="button"></button>
           <button id="switch-camera" class="button secondary" type="button" hidden></button>
           <button id="host-fullscreen" class="button secondary" type="button"></button>
+          <button id="host-immersive" class="button secondary" type="button"></button>
           <button id="stop-sharing" class="button secondary" type="button"></button>
         </div>
         <p id="host-audio-status" class="hint host-audio-status" hidden></p>
@@ -187,6 +205,7 @@
         <div id="guest-actions" class="stage-actions">
           <button id="guest-mic" class="button secondary" type="button"></button>
           <button id="guest-fullscreen" class="button secondary" type="button" hidden></button>
+          <button id="guest-immersive" class="button secondary" type="button"></button>
         </div>
       </div>
 
@@ -220,17 +239,71 @@
     </footer>
   </main>
 
+  <section id="immersive" class="immersive" hidden aria-label="Immersive theater">
+    <canvas id="immersive-canvas" class="immersive-canvas" aria-label="Immersive theater view"></canvas>
+    <div id="immersive-touch" class="immersive-touch" aria-label="Look and move"></div>
+    <div id="immersive-hud" class="immersive-hud">
+      <div class="immersive-topbar">
+        <span id="immersive-status" class="immersive-status" role="status" aria-live="polite"></span>
+        <div class="immersive-actions" role="toolbar" aria-label="Immersive controls">
+          <div class="imm-emote-stack">
+            <button id="immersive-emotes-toggle" class="imm-icon" type="button" aria-expanded="false"></button>
+            <button id="immersive-stop-emote" class="imm-icon imm-stop-emote" type="button" hidden></button>
+          </div>
+          <span id="immersive-stand-hint" class="imm-stand-hint" hidden></span>
+          <button id="immersive-stand" class="imm-icon" type="button" hidden></button>
+          <button id="immersive-gyro-toggle" class="imm-icon" type="button" aria-pressed="false" hidden></button>
+          <button id="immersive-fullscreen" class="imm-icon" type="button" aria-pressed="false"></button>
+          <button id="immersive-options-toggle" class="imm-icon" type="button" aria-expanded="false"></button>
+          <button id="immersive-exit" class="imm-icon imm-exit" type="button"></button>
+        </div>
+      </div>
+      <div id="immersive-emote-menu" class="immersive-popover emote-menu" role="group" aria-label="Emotes" hidden>
+        <button class="imm-emote" data-emote="1" type="button"></button>
+        <button class="imm-emote" data-emote="2" type="button"></button>
+        <button class="imm-emote" data-emote="3" type="button"></button>
+        <button class="imm-emote" data-emote="4" type="button"></button>
+      </div>
+      <div id="immersive-reticle" class="immersive-reticle" aria-hidden="true"></div>
+      <div id="immersive-stick" class="immersive-stick" hidden aria-hidden="true">
+        <div id="immersive-stick-knob" class="immersive-stick-knob"></div>
+      </div>
+      <p id="immersive-hint" class="immersive-hint"></p>
+    </div>
+    <div id="immersive-options" class="immersive-options" role="dialog" aria-labelledby="immersive-options-title" hidden>
+      <div class="immersive-panel-head">
+        <h2 id="immersive-options-title"></h2>
+        <button id="immersive-options-close" class="imm-panel-close" type="button"></button>
+      </div>
+      <div class="immersive-panel-actions">
+        <button id="imm-mic" class="button secondary" type="button"></button>
+        <button id="imm-privacy" class="button secondary" type="button"></button>
+        <button id="imm-quality" class="button secondary" type="button"></button>
+        <button id="imm-switch-camera" class="button secondary" type="button" hidden></button>
+        <button id="imm-stop-sharing" class="button secondary" type="button"></button>
+        <button id="imm-leave" class="button danger" type="button"></button>
+        <button id="imm-exit-flat" class="button secondary" type="button"></button>
+      </div>
+    </div>
+  </section>
+
   <script src="/shared/constants.js"></script>
   <script src="/shared/validation.js"></script>
   <script src="/shared/avatar.js"></script>
   <script src="/shared/localStore.js"></script>
+  <script src="/shared/controlPrefs.js"></script>
+  <script src="/shared/immersiveRules.js"></script>
+  <script src="/shared/deviceDetect.js"></script>
   <script src="/shared/copy.js"></script>
   <script src="/shared/protocol.js"></script>
   <script src="/shared/stateFormat.js"></script>
+  <script src="/shared/poseState.js"></script>
   <script src="/shared/quality.js"></script>
   <script src="/media.js"></script>
   <script src="/audio.js"></script>
   <script src="/ui.js"></script>
+  <script src="/vendor/three.min.js"></script>
+  <script src="/immersive.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

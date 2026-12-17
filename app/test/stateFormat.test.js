@@ -37,7 +37,7 @@ test('state codec clamps out-of-range values', () => {
     entries: [entry({ slot: 255, flags: 255, x: 99999, z: -99999, yaw: -20, pitch: 99999, handLx: 400 })]
   }));
   assert.equal(decoded.entries[0].slot, 10);
-  assert.equal(decoded.entries[0].flags, 7);
+  assert.equal(decoded.entries[0].flags, 63);
   assert.equal(decoded.entries[0].x, 32767);
   assert.equal(decoded.entries[0].z, -32768);
   assert.equal(decoded.entries[0].yaw, 0);

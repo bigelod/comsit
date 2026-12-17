@@ -103,7 +103,9 @@
     MAX_SLOT: 10,
     FLAG_SPEAKING: 1,
     FLAG_HANDS: 2,
-    FLAG_MUTED: 4
+    FLAG_MUTED: 4,
+    FLAG_EMOTE_SHIFT: 3,
+    FLAG_EMOTE_MASK: 56
   };
 
   // STUN only for now; TURN credentials/UDP stay pending (Q-010/D-016).

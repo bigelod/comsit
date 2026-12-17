@@ -46,7 +46,7 @@
     for (var i = 0; i < entries.length; i++) {
       var entry = entries[i] || {};
       bytes[offset++] = clamp(entry.slot, 0, 10);
-      bytes[offset++] = clamp(entry.flags, 0, 7);
+      bytes[offset++] = clamp(entry.flags, 0, 63);
       view.setInt16(offset, clamp(entry.x, -32768, 32767), true);
       offset += 2;
       view.setInt16(offset, clamp(entry.z, -32768, 32767), true);

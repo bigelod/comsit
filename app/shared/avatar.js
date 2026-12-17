@@ -326,9 +326,12 @@
   }
 
   // Immersive/3D-mode preview: head in front of one long generic torso, floating hands in skin color.
-  function drawImmersiveAvatar(canvas, raw) {
+  // options.showHands === false hides the static hand ellipses (used while emoting or for
+  // VR users whose real hand cubes are shown separately).
+  function drawImmersiveAvatar(canvas, raw, options) {
     if (!canvas || typeof canvas.getContext !== 'function') return;
     var avatar = sanitize(raw);
+    var opts = options && typeof options === 'object' ? options : {};
     var ctx = canvas.getContext('2d');
     if (!ctx) return;
     var w = canvas.width;
@@ -352,12 +355,14 @@
     roundedRect(ctx, 35, 56, 30, 58, 12);
     ctx.fill();
 
-    // Floating hands, same skin color as face.
-    ctx.fillStyle = avatar.skin;
-    ellipse(ctx, 23, 70, 6.5, 6.5);
-    ctx.fill();
-    ellipse(ctx, 77, 70, 6.5, 6.5);
-    ctx.fill();
+    // Floating static hands, same skin color as face (optional: hidden for emotes/VR cubes).
+    if (opts.showHands !== false) {
+      ctx.fillStyle = avatar.skin;
+      ellipse(ctx, 23, 70, 6.5, 6.5);
+      ctx.fill();
+      ellipse(ctx, 77, 70, 6.5, 6.5);
+      ctx.fill();
+    }
 
     // Head and face.
     ctx.save();

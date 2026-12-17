@@ -98,3 +98,31 @@ test('drawAvatar is a no-op without a canvas and sanitizes input', () => {
   A.drawImmersiveAvatar({ width: 96, height: 120, getContext() { return fakeCtx; } }, A.defaults());
   assert.ok(calls >= 1);
 });
+
+test('drawImmersiveAvatar can hide static hand ellipses for emotes/VR', () => {
+  let ellipses = 0;
+  const ctx = {
+    save() {},
+    restore() {},
+    clearRect() {},
+    translate() {},
+    scale() {},
+    fillRect() {},
+    beginPath() {},
+    closePath() {},
+    arc() {},
+    ellipse() { ellipses += 1; },
+    fill() {},
+    stroke() {},
+    moveTo() {},
+    lineTo() {},
+    quadraticCurveTo() {}
+  };
+  const canvas = { width: 96, height: 120, getContext() { return ctx; } };
+  A.drawImmersiveAvatar(canvas, A.defaults());
+  const withHands = ellipses;
+  ellipses = 0;
+  A.drawImmersiveAvatar(canvas, A.defaults(), { showHands: false });
+  const withoutHands = ellipses;
+  assert.equal(withHands, withoutHands + 2);
+});

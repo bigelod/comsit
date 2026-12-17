@@ -4,6 +4,8 @@
   var C = window.Comsit.constants;
   var V = window.Comsit.validation;
   var P = window.Comsit.protocol;
+  var S = window.Comsit.stateFormat;
+  var PoseState = window.Comsit.poseState;
   var Q = window.Comsit.quality;
   var copy = window.Comsit.copy;
   var UI = window.ComsitUI;
@@ -11,6 +13,10 @@
   var Audio = window.ComsitAudio;
   var Avatar = window.Comsit.avatar;
   var LocalStore = window.Comsit.localStore;
+  var ControlPrefs = window.Comsit.controlPrefs;
+  var ImmersiveRules = window.Comsit.immersiveRules;
+  var DeviceDetect = window.Comsit.deviceDetect;
+  var Immersive = window.ComsitImmersive;
 
   var PROTOCOL_CODES = {};
   PROTOCOL_CODES[C.ERROR.BAD_FIELDS] = true;
@@ -74,7 +80,14 @@
     autoGoodSince: 0,
     autoLastChange: 0,
     autoTimer: null,
-    autoBusy: false
+    autoBusy: false,
+    immersiveActive: false,
+    immersiveSeat: 0,
+    vrOnly: false,
+    remotePosesBySlot: {},
+    poseTimer: null,
+    pendingSeatRequest: null,
+    deviceInfo: null
   };
 
   var pending = Object.create(null);
@@ -93,6 +106,20 @@
     var n = Number(value);
     if (!isFinite(n)) return typeof fallback === 'number' ? fallback : 0;
     return n;
+  }
+
+  function seatNumber(value, fallback) {
+    var n = Number(value);
+    if (!isFinite(n)) return typeof fallback === 'number' ? fallback : 0;
+    n = Math.round(n);
+    if (n < 0 || n > 10) return typeof fallback === 'number' ? fallback : 0;
+    return n;
+  }
+
+  function initialWorldSeat(serverSeat, worldSeat) {
+    if (typeof worldSeat === 'number' && isFinite(worldSeat)) return seatNumber(worldSeat, 0);
+    var s = seatNumber(serverSeat, 0);
+    return s >= 1 && s <= 10 ? s : 0;
   }
 
   function clamp01(value) {
@@ -470,6 +497,10 @@
     if (prefs.name) UI.setNameValue(prefs.name);
     UI.setRememberChecked(state.rememberPrefs);
     UI.initAvatar(state.avatar, onAvatarChange);
+    if (ControlPrefs) {
+      UI.setDeadzoneControls(ControlPrefs.load());
+      if (Immersive && typeof Immersive.refreshPrefs === 'function') Immersive.refreshPrefs();
+    }
   }
 
   function onJoin() {
@@ -565,6 +596,475 @@
     return copy.quality480;
   }
 
+  // ---------------------------------------------------------------------------
+  // Immersive drive-in mode integration
+  // ---------------------------------------------------------------------------
+
+  function isSeatOccupied(seatId, excludePeerId) {
+    var id = seatNumber(seatId, 0);
+    if (!(id >= 1 && id <= 10)) return false;
+    var ids = Object.keys(state.peers);
+    for (var i = 0; i < ids.length; i++) {
+      var peer = state.peers[ids[i]];
+      if (!peer || peer.id === excludePeerId || peer.mode === '2d') continue;
+      if (seatNumber(peer.worldSeat, 0) === id) return true;
+    }
+    return false;
+  }
+
+  function occupiedSeatsByOthers() {
+    var seats = [];
+    var ids = Object.keys(state.peers);
+    for (var i = 0; i < ids.length; i++) {
+      var peer = state.peers[ids[i]];
+      if (!peer || peer.id === state.selfId || peer.mode === '2d') continue;
+      var seat = seatNumber(peer.worldSeat, 0);
+      if (seat >= 1 && seat <= 10) seats.push(seat);
+    }
+    return seats;
+  }
+
+  function isSeatOccupiedByOther(seatId) {
+    return isSeatOccupied(seatId, state.selfId);
+  }
+
+  function baseImmersiveStatus() {
+    if (state.role === 'guest' && state.hostPaused) return copy.hostPaused;
+    if (state.immersiveSeat > 0) return 'Seated in seat ' + state.immersiveSeat;
+    return 'Standing';
+  }
+
+  function syncImmersiveStatus() {
+    if (Immersive && Immersive.isActive()) {
+      Immersive.setStatus(baseImmersiveStatus());
+    }
+  }
+
+  function updateImmersiveSeatStates() {
+    if (Immersive && Immersive.isActive()) {
+      Immersive.setSeatStates(occupiedSeatsByOthers(), state.immersiveSeat);
+    }
+  }
+
+  function syncImmersivePanel() {
+    if (!Immersive || !Immersive.isActive()) return;
+    var isHost = state.role === 'host';
+    var micText;
+    if (isHost) {
+      micText = !state.hostMicReady ? copy.micOff : (state.hostMicMuted ? copy.unmute : copy.mute);
+    } else {
+      micText = !state.micReady ? copy.micOff : (state.micMuted ? copy.unmute : copy.mute);
+    }
+    Immersive.setPanel({
+      role: isHost ? 'host' : 'guest',
+      micText: micText,
+      privacyText: state.privacyMode ? copy.privacyOn : copy.privacyOff,
+      qualityText: qualityCopy(state.qualitySetting),
+      showSwitchCamera: isHost && state.captureMode === 'camera',
+      switchCameraText: copy.switchCamera,
+      stopSharingText: copy.stopSharing,
+      leaveText: copy.leave,
+      exitFlatText: copy.exitFlat,
+      vrOnly: state.vrOnly
+    });
+  }
+
+  function localPresenceMode() {
+    if (state.vrOnly) return 'vr';
+    return state.immersiveActive ? 'immersive' : '2d';
+  }
+
+  function guestControlEntry() {
+    if (state.role !== 'guest' || !state.hostPeer) return null;
+    return state.pcs[state.hostPeer.id] || null;
+  }
+
+  function sendGuestControl(msg) {
+    var entry = guestControlEntry();
+    if (!entry) return false;
+    return sendControl(entry, msg);
+  }
+
+  function sendGuestPresenceSnapshot(entry) {
+    if (!entry || entry.role !== 'guest' || state.role !== 'guest') return;
+    if (Avatar) sendControl(entry, { t: 'avatar', avatar: Avatar.sanitize(state.avatar) });
+    sendControl(entry, { t: 'mode', mode: localPresenceMode() });
+    sendControl(entry, { t: 'seat', seat: seatNumber(state.immersiveSeat, 0) });
+  }
+
+  function defaultPoseForPeer(peer) {
+    var x;
+    var z;
+    if (!peer || peer.mode === '2d') {
+      // Flat 2D users stand in a spectator line along the back of the level,
+      // behind the immersive walkable boundary.
+      var flat = ImmersiveRules && ImmersiveRules.flatSpot
+        ? ImmersiveRules.flatSpot(seatNumber(peer && peer.seat, 0))
+        : { x: 0, z: 16 };
+      x = flat.x;
+      z = flat.z;
+    } else {
+      var seat = ImmersiveRules ? ImmersiveRules.seatById(seatNumber(peer.worldSeat, 0)) : null;
+      if (seat) {
+        x = seat.x;
+        z = seat.z - 0.08;
+      } else {
+        var standing = ImmersiveRules ? ImmersiveRules.standingSpot(seatNumber(peer && peer.seat, 0)) : { x: 0, z: 9.6 };
+        x = standing.x;
+        z = standing.z;
+      }
+    }
+    return {
+      x: x, z: z, yaw: 0, pitch: 0,
+      handLx: -0.3, handLy: -0.26, handRx: 0.3, handRy: -0.26,
+      speaking: false, hands: false, muted: false, emoteId: 0
+    };
+  }
+
+  function buildSelfPose() {
+    var self = state.peers[state.selfId];
+    var pose = defaultPoseForPeer(self);
+    if (self && self.mode !== '2d' && state.immersiveActive && Immersive && Immersive.isActive()) {
+      var live = Immersive.getPose();
+      if (live) {
+        pose.x = live.x;
+        pose.z = live.z;
+        pose.yaw = live.yaw;
+        pose.pitch = live.pitch;
+        pose.handLx = live.handLx;
+        pose.handLy = live.handLy;
+        pose.handRx = live.handRx;
+        pose.handRy = live.handRy;
+        pose.hands = live.hands;
+        pose.emoteId = live.emoteId;
+      }
+    }
+    pose.slot = seatNumber(self && self.seat, 0);
+    pose.speaking = !!(self && state.speaking[self.id]);
+    pose.muted = state.role === 'host' ? state.hostMicMuted : state.micMuted;
+    return pose;
+  }
+
+  function poseForPeerBroadcast(peer) {
+    var pose = null;
+    if (peer.mode !== '2d') pose = state.remotePosesBySlot[seatNumber(peer.seat, 0)] || null;
+    if (!pose) pose = defaultPoseForPeer(peer);
+    return {
+      slot: seatNumber(peer.seat, 0),
+      x: finiteNumber(pose.x, 0),
+      z: finiteNumber(pose.z, 0),
+      yaw: finiteNumber(pose.yaw, 0),
+      pitch: finiteNumber(pose.pitch, 0),
+      handLx: finiteNumber(pose.handLx, -0.3),
+      handLy: finiteNumber(pose.handLy, -0.26),
+      handRx: finiteNumber(pose.handRx, 0.3),
+      handRy: finiteNumber(pose.handRy, -0.26),
+      speaking: !!state.speaking[peer.id],
+      hands: !!pose.hands,
+      muted: !!pose.muted,
+      emoteId: Number(pose.emoteId) || 0
+    };
+  }
+
+  function pushRemoteUsersToImmersive() {
+    if (!Immersive || !Immersive.isActive()) return;
+    var users = [];
+    var list = orderedPeers();
+    for (var i = 0; i < list.length; i++) {
+      var peer = list[i];
+      if (!peer || peer.id === state.selfId) continue;
+      var pose = null;
+      if (peer.mode !== '2d') pose = state.remotePosesBySlot[seatNumber(peer.seat, 0)] || null;
+      if (!pose) pose = defaultPoseForPeer(peer);
+      users.push({
+        id: peer.id,
+        slot: seatNumber(peer.seat, 0),
+        name: peer.displayName || peer.name || '',
+        mode: peer.mode,
+        worldSeat: seatNumber(peer.worldSeat, 0),
+        avatar: peer.avatar,
+        x: finiteNumber(pose.x, 0),
+        z: finiteNumber(pose.z, 0),
+        yaw: finiteNumber(pose.yaw, 0),
+        pitch: finiteNumber(pose.pitch, 0),
+        speaking: !!(state.speaking[peer.id] || pose.speaking),
+        hands: !!pose.hands,
+        muted: !!pose.muted,
+        emoteId: Number(pose.emoteId) || 0,
+        handLx: finiteNumber(pose.handLx, -0.3),
+        handLy: finiteNumber(pose.handLy, -0.26),
+        handRx: finiteNumber(pose.handRx, 0.3),
+        handRy: finiteNumber(pose.handRy, -0.26)
+      });
+    }
+    Immersive.setRemoteUsers(users);
+  }
+
+  function applyLocalPresence() {
+    if (!state.active) return;
+    var self = state.peers[state.selfId];
+    if (self) {
+      self.mode = localPresenceMode();
+      self.worldSeat = seatNumber(state.immersiveSeat, 0);
+    }
+    if (state.role === 'host') {
+      broadcastRoster();
+    } else {
+      sendGuestControl({ t: 'mode', mode: localPresenceMode() });
+      sendGuestControl({ t: 'seat', seat: seatNumber(state.immersiveSeat, 0) });
+    }
+    updateImmersiveSeatStates();
+    pushRemoteUsersToImmersive();
+  }
+
+  function handleGuestMode(entry, msg) {
+    if (state.role !== 'host' || !entry) return;
+    var peer = state.peers[entry.id];
+    if (!peer) return;
+    var mode = msg.mode === 'vr' ? 'vr' : (msg.mode === 'immersive' ? 'immersive' : '2d');
+    if (peer.mode === mode) return;
+    peer.mode = mode;
+    if (mode === '2d') delete state.remotePosesBySlot[seatNumber(peer.seat, 0)];
+    renderRoster();
+    broadcastRoster();
+  }
+
+  function handleGuestSeat(entry, msg) {
+    if (state.role !== 'host' || !entry) return;
+    var peer = state.peers[entry.id];
+    if (!peer) return;
+    var seat = seatNumber(msg.seat, 0);
+    if (seat > 0 && isSeatOccupied(seat, entry.id)) {
+      sendControl(entry, { t: 'seat-denied', seat: seat });
+      return;
+    }
+    peer.worldSeat = seat;
+    sendControl(entry, { t: 'seat-ack', seat: seat });
+    renderRoster();
+    broadcastRoster();
+  }
+
+  function handleSeatDenied(seatId) {
+    var seat = seatNumber(seatId, 0);
+    if (state.pendingSeatRequest === seat) state.pendingSeatRequest = null;
+    if (state.immersiveSeat !== seat) return;
+    if (state.immersiveActive && Immersive && Immersive.isActive()) {
+      Immersive.standUp();
+      Immersive.flashStatus('Seat taken', 1500);
+      return;
+    }
+    state.immersiveSeat = 0;
+    var self = state.peers[state.selfId];
+    if (self) self.worldSeat = 0;
+    sendGuestControl({ t: 'seat', seat: 0 });
+    updateImmersiveSeatStates();
+    syncImmersiveStatus();
+    pushRemoteUsersToImmersive();
+  }
+
+  function handleHostStatePacket(entry, decoded) {
+    if (!state.active || state.role !== 'host' || !entry) return;
+    var peer = state.peers[entry.id];
+    if (!peer || !decoded || !Array.isArray(decoded.entries)) return;
+    var expectedSlot = seatNumber(peer.seat, 0);
+    for (var i = 0; i < decoded.entries.length; i++) {
+      if (decoded.entries[i] && decoded.entries[i].slot === expectedSlot) {
+        state.remotePosesBySlot[expectedSlot] = PoseState.fromEntry(decoded.entries[i]);
+        pushRemoteUsersToImmersive();
+        return;
+      }
+    }
+  }
+
+  function handleGuestStateSnapshot(entry, decoded) {
+    if (!state.active || state.role !== 'guest' || !entry) return;
+    if (!state.hostPeer || entry.id !== state.hostPeer.id) return;
+    if (!decoded || !Array.isArray(decoded.entries)) return;
+    var map = {};
+    for (var i = 0; i < decoded.entries.length; i++) {
+      var raw = decoded.entries[i];
+      if (!raw) continue;
+      var pose = PoseState.fromEntry(raw);
+      if (pose.slot >= 0 && pose.slot <= 10) map[pose.slot] = pose;
+    }
+    state.remotePosesBySlot = map;
+    pushRemoteUsersToImmersive();
+  }
+
+  function processStatePacket(entry, raw) {
+    var decoded;
+    try {
+      decoded = S.decode(raw);
+    } catch (err) {
+      return;
+    }
+    if (!decoded) return;
+    if (entry.role === 'host') handleHostStatePacket(entry, decoded);
+    else handleGuestStateSnapshot(entry, decoded);
+  }
+
+  function hostPoseBroadcastTick() {
+    if (!state.active || state.role !== 'host') return;
+    var hostEntries = [];
+    var ids = Object.keys(state.pcs);
+    for (var i = 0; i < ids.length; i++) {
+      var e = state.pcs[ids[i]];
+      if (e && e.role === 'host' && e.stateDc && e.stateDc.readyState === 'open') hostEntries.push(e);
+    }
+    if (!hostEntries.length) return;
+    var self = state.peers[state.selfId];
+    if (!self) return;
+    var entries = [PoseState.toEntry(buildSelfPose())];
+    var peers = orderedPeers();
+    for (var p = 0; p < peers.length; p++) {
+      if (peers[p].id === state.selfId) continue;
+      entries.push(PoseState.toEntry(poseForPeerBroadcast(peers[p])));
+    }
+    var bytes;
+    try {
+      bytes = S.encode({ entries: entries });
+    } catch (err) {
+      return;
+    }
+    for (var h = 0; h < hostEntries.length; h++) {
+      var channel = hostEntries[h].stateDc;
+      try {
+        if (typeof channel.bufferedAmount === 'number' && channel.bufferedAmount > 16384) continue;
+        channel.send(bytes);
+      } catch (err2) { /* droppable state packet */ }
+    }
+  }
+
+  function guestSendPoseTick() {
+    if (!state.active || state.role !== 'guest' || !state.immersiveActive) return;
+    if (!Immersive || !Immersive.isActive()) return;
+    var entry = state.hostPeer ? state.pcs[state.hostPeer.id] : null;
+    if (!entry || !entry.stateDc || entry.stateDc.readyState !== 'open') return;
+    if (typeof entry.stateDc.bufferedAmount === 'number' && entry.stateDc.bufferedAmount > 16384) return;
+    var bytes;
+    try {
+      bytes = S.encode({ entries: [PoseState.toEntry(buildSelfPose())] });
+    } catch (err) {
+      return;
+    }
+    try {
+      entry.stateDc.send(bytes);
+    } catch (err2) { /* droppable state packet */ }
+  }
+
+  function poseLoopTick() {
+    if (!state.active) return;
+    if (state.role === 'host') hostPoseBroadcastTick();
+    else if (state.role === 'guest') guestSendPoseTick();
+  }
+
+  function startPoseLoop() {
+    stopPoseLoop();
+    state.poseTimer = setInterval(poseLoopTick, 80);
+  }
+
+  function stopPoseLoop() {
+    if (state.poseTimer) {
+      clearInterval(state.poseTimer);
+      state.poseTimer = null;
+    }
+  }
+
+  function enterImmersive() {
+    if (!state.active || state.immersiveActive || !Immersive) return false;
+    if (state.immersiveSeat > 0 && isSeatOccupiedByOther(state.immersiveSeat)) {
+      state.immersiveSeat = 0;
+      var selfPeer = state.peers[state.selfId];
+      if (selfPeer) selfPeer.worldSeat = 0;
+    }
+    var video = state.role === 'host' ? document.getElementById('preview') : document.getElementById('guest-video');
+    var ok = Immersive.enter({
+      role: state.role,
+      avatar: state.avatar,
+      videoElement: video || null,
+      localSeat: state.immersiveSeat,
+      vrOnly: state.vrOnly,
+      mobile: Media.isMobileDevice(),
+      initialStatus: baseImmersiveStatus(),
+      occupiedSeats: occupiedSeatsByOthers()
+    });
+    if (!ok) {
+      UI.setRoomStatus(copy.immersiveUnsupported);
+      return false;
+    }
+    state.immersiveActive = true;
+    UI.setImmersionButtonText(copy.exitImmersive);
+    syncImmersivePanel();
+    applyLocalPresence();
+    updateImmersiveSeatStates();
+    syncImmersiveStatus();
+    pushRemoteUsersToImmersive();
+    return true;
+  }
+
+  function exitImmersive(force) {
+    if (!force && state.vrOnly) {
+      if (Immersive && Immersive.isActive()) Immersive.flashStatus(copy.vrAlwaysImmersive, 1600);
+      return false;
+    }
+    if (Immersive && Immersive.isActive()) Immersive.exit();
+    if (Immersive) Immersive.setRemoteUsers([]);
+    state.immersiveActive = false;
+    UI.setImmersionButtonText(copy.enterImmersive);
+    applyLocalPresence();
+    return true;
+  }
+
+  function resetImmersiveSession() {
+    if (Immersive && Immersive.isActive()) Immersive.exit();
+    if (Immersive) Immersive.setRemoteUsers([]);
+    state.immersiveActive = false;
+    state.pendingSeatRequest = null;
+    var self = state.active && state.peers[state.selfId] ? state.peers[state.selfId] : null;
+    state.immersiveSeat = self ? seatNumber(self.worldSeat, 0) : 0;
+    UI.setImmersionButtonText(copy.enterImmersive);
+    if (UI.showImmersionButtons) UI.showImmersionButtons(!state.vrOnly);
+  }
+
+  function onImmersiveSeatRequest(seatId) {
+    if (!(seatId >= 1 && seatId <= 10)) return false;
+    return !isSeatOccupiedByOther(seatId);
+  }
+
+  function onImmersiveSeatChange(seatId) {
+    state.immersiveSeat = seatNumber(seatId, 0);
+    var self = state.peers[state.selfId];
+    if (self) self.worldSeat = state.immersiveSeat;
+    if (state.role === 'guest') {
+      state.pendingSeatRequest = state.immersiveSeat;
+      sendGuestControl({ t: 'seat', seat: state.immersiveSeat });
+    } else if (state.role === 'host') {
+      broadcastRoster();
+    }
+    updateImmersiveSeatStates();
+    syncImmersiveStatus();
+    pushRemoteUsersToImmersive();
+  }
+
+  function onImmersiveAction(action) {
+    if (!state.active) return;
+    if (action === 'mic') {
+      if (state.role === 'host') onToggleHostMic();
+      else onToggleGuestMic();
+    } else if (action === 'privacy') {
+      onPrivacy();
+    } else if (action === 'quality') {
+      onQuality();
+    } else if (action === 'switch-camera') {
+      onSwitchCamera();
+    } else if (action === 'stop-sharing') {
+      onStopSharing();
+    } else if (action === 'leave') {
+      onLeave();
+    }
+    syncImmersivePanel();
+  }
+
   function adoptHost(session, data) {
     closeAllPeers();
     applyIceServersFromReply(data);
@@ -605,6 +1105,9 @@
     state.hostMicTrack = null;
     state.hostMicReady = false;
     state.hostMicMuted = false;
+    state.remotePosesBySlot = {};
+    state.pendingSeatRequest = null;
+    resetImmersiveSession();
 
     UI.showTitle();
     UI.showRoomScreen();
@@ -629,7 +1132,9 @@
     setRoomStatus(copy.hosting);
     renderRoster();
     startHostQualityLoop();
+    startPoseLoop();
     setupHostAudio();
+    if (state.vrOnly) enterImmersive();
   }
 
   function attachTrackEndedHandler(track) {
@@ -675,6 +1180,9 @@
     state.autoBadSince = 0;
     state.autoGoodSince = 0;
     state.autoLastChange = 0;
+    state.remotePosesBySlot = {};
+    state.pendingSeatRequest = null;
+    resetImmersiveSession();
 
     UI.showRoomScreen();
     UI.showHostArea(false);
@@ -697,22 +1205,28 @@
       bringUpGuestPeer(state.hostPeer.id);
       setupGuestMic();
     }
+    startPoseLoop();
+    if (state.vrOnly) enterImmersive();
   }
 
   function addPeer(peer) {
     if (!peer || !peer.id) return;
+    var serverSeat = seatNumber(peer.seat, 0);
     state.peers[peer.id] = {
       id: peer.id,
       name: typeof peer.name === 'string' ? peer.name.slice(0, 24) : '',
       displayName: typeof peer.displayName === 'string' ? peer.displayName.slice(0, 64) : '',
       mode: peer.mode === 'immersive' || peer.mode === 'vr' ? peer.mode : '2d',
-      seat: typeof peer.seat === 'number' && isFinite(peer.seat) ? Math.max(0, Math.min(10, Math.round(peer.seat))) : 0,
+      seat: serverSeat,
+      worldSeat: initialWorldSeat(serverSeat, peer.worldSeat),
       avatar: isObject(peer.avatar) ? (Avatar ? Avatar.sanitize(peer.avatar) : peer.avatar) : null
     };
   }
 
   function removePeer(id) {
     if (!id) return;
+    var removed = state.peers[id];
+    if (removed) delete state.remotePosesBySlot[seatNumber(removed.seat, 0)];
     delete state.peers[id];
     if (state.hostPeer && state.hostPeer.id === id) state.hostPeer = null;
   }
@@ -736,6 +1250,8 @@
       onHide: onHidePeer,
       speaking: state.speaking
     });
+    updateImmersiveSeatStates();
+    pushRemoteUsersToImmersive();
   }
 
   function setRoomStatus(text) {
@@ -799,8 +1315,8 @@
       if (entry.role === 'host' && state.role === 'host') {
         sendRosterToEntry(entry);
         sendControl(entry, { t: 'privacy', on: state.privacyMode });
-      } else if (entry.role === 'guest' && state.role === 'guest' && Avatar) {
-        sendControl(entry, { t: 'avatar', avatar: Avatar.sanitize(state.avatar) });
+      } else if (entry.role === 'guest' && state.role === 'guest') {
+        sendGuestPresenceSnapshot(entry);
       }
     };
     channel.onmessage = function (event) {
@@ -816,6 +1332,14 @@
         handleGuestStats(entry, msg);
         return;
       }
+      if (entry.role === 'host' && msg.t === 'mode') {
+        handleGuestMode(entry, msg);
+        return;
+      }
+      if (entry.role === 'host' && msg.t === 'seat') {
+        handleGuestSeat(entry, msg);
+        return;
+      }
       if (entry.role === 'guest' && msg.t === 'roster') {
         applyRosterSnapshot(msg.peers);
         return;
@@ -825,11 +1349,22 @@
         if (msg.speaking) state.speaking[msg.id] = true;
         else delete state.speaking[msg.id];
         UI.setSpeaking(msg.id, !!msg.speaking);
+        pushRemoteUsersToImmersive();
         return;
       }
       if (entry.role === 'guest' && msg.t === 'privacy') {
         state.hostPaused = !!msg.on;
         UI.setHostPaused(state.hostPaused);
+        syncImmersiveStatus();
+        return;
+      }
+      if (entry.role === 'guest' && msg.t === 'seat-ack') {
+        var ackSeat = seatNumber(msg.seat, 0);
+        if (state.pendingSeatRequest === ackSeat) state.pendingSeatRequest = null;
+        return;
+      }
+      if (entry.role === 'guest' && msg.t === 'seat-denied') {
+        handleSeatDenied(msg.seat);
         return;
       }
       if (entry.role === 'host' && msg.t === 'avatar' && Avatar) {
@@ -845,14 +1380,24 @@
     if (channel.readyState === 'open' && entry.role === 'host' && state.role === 'host') {
       sendRosterToEntry(entry);
       sendControl(entry, { t: 'privacy', on: state.privacyMode });
-    } else if (channel.readyState === 'open' && entry.role === 'guest' && state.role === 'guest' && Avatar) {
-      sendControl(entry, { t: 'avatar', avatar: Avatar.sanitize(state.avatar) });
+    } else if (channel.readyState === 'open' && entry.role === 'guest' && state.role === 'guest') {
+      sendGuestPresenceSnapshot(entry);
     }
   }
 
   function setupStateChannel(entry, channel) {
-    // Reserved for binary pose/state snapshots in v2. Kept open so the channel is negotiated now.
-    channel.onmessage = function () { /* pose state not used in flat 2D v1 */ };
+    try { channel.binaryType = 'arraybuffer'; } catch (err) { /* ignore */ }
+    channel.onmessage = function (event) {
+      if (!state.active || !event) return;
+      var data = event.data;
+      if (typeof Blob !== 'undefined' && data instanceof Blob && typeof data.arrayBuffer === 'function') {
+        data.arrayBuffer().then(function (buffer) {
+          if (state.active) processStatePacket(entry, buffer);
+        }).catch(function () { /* ignore */ });
+        return;
+      }
+      processStatePacket(entry, data);
+    };
   }
 
   function sendRosterToEntry(entry) {
@@ -887,14 +1432,16 @@
     var name = typeof raw.name === 'string' ? raw.name.slice(0, C.MAX_NAME_LEN) : '';
     var displayName = typeof raw.displayName === 'string' ? raw.displayName.slice(0, 64) : name;
     var mode = raw.mode === 'immersive' || raw.mode === 'vr' ? raw.mode : '2d';
-    var seat = typeof raw.seat === 'number' && isFinite(raw.seat) ? Math.max(0, Math.min(10, Math.round(raw.seat))) : 0;
+    var seat = typeof raw.seat === 'number' && isFinite(raw.seat) ? seatNumber(raw.seat, 0) : 0;
+    var worldSeat = initialWorldSeat(seat, raw.worldSeat);
     var avatar = null;
     if (isObject(raw.avatar)) avatar = Avatar ? Avatar.sanitize(raw.avatar) : raw.avatar;
-    return { id: raw.id, name: name, displayName: displayName, mode: mode, seat: seat, avatar: avatar };
+    return { id: raw.id, name: name, displayName: displayName, mode: mode, seat: seat, worldSeat: worldSeat, avatar: avatar };
   }
 
   function applyRosterSnapshot(list) {
     if (state.role !== 'guest' || !Array.isArray(list)) return;
+    var prevSelf = state.peers[state.selfId] || null;
     var next = {};
     var limit = Math.min(list.length, C.MAX_GUESTS + 1);
     for (var i = 0; i < limit; i++) {
@@ -902,7 +1449,20 @@
       if (peer) next[peer.id] = peer;
     }
     if (!next[state.selfId]) return;
+    if (prevSelf) {
+      // Local mode/seat are owned by this client (mode changes and optimistic seat
+      // requests are sent to the host; the host remains authoritative on conflicts).
+      next[state.selfId].mode = prevSelf.mode;
+      next[state.selfId].worldSeat = seatNumber(prevSelf.worldSeat, 0);
+    }
     var prevHostId = state.hostPeer && state.hostPeer.id;
+    var presentSlots = {};
+    var allIds = Object.keys(next);
+    for (var s = 0; s < allIds.length; s++) presentSlots[seatNumber(next[allIds[s]].seat, 0)] = true;
+    var poseSlots = Object.keys(state.remotePosesBySlot);
+    for (var ps = 0; ps < poseSlots.length; ps++) {
+      if (!presentSlots[poseSlots[ps]]) delete state.remotePosesBySlot[poseSlots[ps]];
+    }
     state.peers = next;
     if (prevHostId && state.peers[prevHostId]) {
       state.hostPeer = state.peers[prevHostId];
@@ -1308,6 +1868,9 @@
     var ids = Object.keys(state.pcs);
     for (var i = 0; i < ids.length; i++) closePeerConnection(ids[i]);
     state.pcs = {};
+    state.remotePosesBySlot = {};
+    state.pendingSeatRequest = null;
+    stopPoseLoop();
     stopHostQualityLoop();
   }
 
@@ -1428,6 +1991,7 @@
     state.autoLastChange = Date.now();
     UI.setQualityLabel(qualityCopy(next));
     applyHostCeiling(Q.ceilingFor(next, state.autoCeiling));
+    syncImmersivePanel();
   }
 
   function handleGuestStats(entry, msg) {
@@ -1826,6 +2390,7 @@
       var guestLabel = !state.micReady ? copy.micOff : (state.micMuted ? copy.unmute : copy.mute);
       UI.setButtonText('guest-mic', guestLabel);
     }
+    if (state.immersiveActive) syncImmersivePanel();
   }
 
   function setupGuestMic() {
@@ -1973,6 +2538,7 @@
     else delete state.speaking[id];
     UI.setSpeaking(id, speaking);
     broadcastSpeaking(id, speaking);
+    pushRemoteUsersToImmersive();
   }
 
   function broadcastSpeaking(id, speaking) {
@@ -2167,6 +2733,7 @@
     UI.setButtonText('privacy', state.privacyMode ? copy.privacyOn : copy.privacyOff);
     applyHostVideoOutgoingTrack();
     broadcastPrivacy();
+    syncImmersivePanel();
   }
 
   // ---------------------------------------------------------------------------
@@ -2243,6 +2810,7 @@
   function resetToTitle(statusText) {
     state.leaving = true;
     state.active = false;
+    resetImmersiveSession();
     state.role = null;
     state.selfId = null;
     state.selfPeer = null;
@@ -2418,10 +2986,87 @@
     });
   }
 
+  function updateDeviceDebugBadge(info) {
+    if (!DeviceDetect || typeof DeviceDetect.isDebugRequested !== 'function' || !DeviceDetect.isDebugRequested()) return;
+    if (typeof console !== 'undefined' && typeof console.log === 'function') {
+      console.log('[detect] form=%s brand=%s model=%s canVR=%s canAR=%s ua=%s',
+        info && info.form, info && info.brand, info && info.model,
+        info && info.canVR, info && info.canAR, info && info.ua);
+      console.log('[detect] object', info);
+    }
+    var badge = document.getElementById('device-debug-badge');
+    if (!badge) {
+      badge = document.createElement('div');
+      badge.id = 'device-debug-badge';
+      badge.className = 'device-debug-badge';
+      document.body.appendChild(badge);
+    }
+    badge.hidden = false;
+    badge.textContent = 'device: form=' + (info && info.form) +
+      ' brand=' + (info && info.brand ? info.brand : 'null') +
+      ' canVR=' + !!(info && info.canVR) +
+      (info && info.forcedFlat ? ' (flat override)' : '') +
+      (info && info.override ? ' [' + info.override + ']' : '');
+  }
+
+  function applyDeviceDetection(info) {
+    state.deviceInfo = info || null;
+    var vrOnly = !!(info && DeviceDetect && DeviceDetect.isImmersiveOnly(info));
+    state.vrOnly = vrOnly;
+    if (vrOnly) document.body.classList.add('vr-device');
+    else document.body.classList.remove('vr-device');
+    if (UI.showImmersionButtons) UI.showImmersionButtons(!state.vrOnly);
+    if (state.active && state.immersiveActive) {
+      applyLocalPresence();
+      syncImmersivePanel();
+    }
+    if (vrOnly && state.active && !state.immersiveActive) enterImmersive();
+    updateDeviceDebugBadge(info);
+  }
+
+  function refreshDeviceDetection() {
+    if (!DeviceDetect) return Promise.resolve(null);
+    return DeviceDetect.detectDevice().then(function (info) {
+      applyDeviceDetection(info);
+      return info;
+    }, function () {
+      return null;
+    });
+  }
+
+  function setupDeviceDetection() {
+    refreshDeviceDetection();
+    if (typeof navigator !== 'undefined' && navigator.xr &&
+        typeof navigator.xr.addEventListener === 'function') {
+      navigator.xr.addEventListener('devicechange', function () {
+        refreshDeviceDetection();
+      });
+    }
+  }
+
   UI.init();
   UI.setMobileDevice(Media.isMobileDevice());
+  if (Immersive) {
+    Immersive.init({
+      isModalOpen: function () {
+        var dialog = document.getElementById('confirm-dialog');
+        return !!state.confirmAction || !!(dialog && !dialog.hidden);
+      },
+      onExitRequest: function () {
+        if (state.vrOnly) {
+          if (Immersive.isActive()) Immersive.flashStatus(copy.vrAlwaysImmersive, 1600);
+          return;
+        }
+        exitImmersive();
+      },
+      onSeatRequest: onImmersiveSeatRequest,
+      onSeatChange: onImmersiveSeatChange,
+      onAction: onImmersiveAction
+    });
+  }
   restoreLocalPrefs();
   UI.bind({
+    onEnterImmersive: enterImmersive,
     onNameChange: onNameChange,
     onRememberChange: onRememberChange,
     onJoin: onJoin,
@@ -2440,4 +3085,5 @@
     onToggleGuestMic: onToggleGuestMic,
     onPrivacy: onPrivacy
   });
+  setupDeviceDetection();
 }());

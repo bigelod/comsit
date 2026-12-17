@@ -173,6 +173,7 @@ class Page {
 async function main() {
   const ctx = await startServer();
   const serverUrl = 'http://127.0.0.1:' + ctx.port + '/';
+  const pressSpace = (page) => page.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true }))");
   const debugPort = await getFreePort();
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'comsit-smoke-'));
   const chrome = spawn(findChrome(), [
@@ -456,6 +457,520 @@ async function main() {
     await guest2.waitFor("document.querySelectorAll('#roster li').length === 2", 'guest2 roster after hide', 10000);
     console.log('OK hide flow');
 
+    // Desktop immersive drive-in mode: seats, HUD/options, PC keys, emotes, gamepad.
+    await host.evaluate(`
+      (function () {
+        window.__mockPad = {
+          index: 0,
+          id: 'Mock Xbox Controller',
+          connected: true,
+          mapping: 'standard',
+          axes: [0, 0, 0, 0],
+          buttons: Array.from({ length: 16 }, function () { return { pressed: false, value: 0 }; })
+        };
+        window.__padQueries = 0;
+        Object.defineProperty(navigator, 'getGamepads', {
+          configurable: true,
+          value: function () { window.__padQueries += 1; return [window.__mockPad]; }
+        });
+        window.__fsRequests = 0;
+        window.__fakeFullscreen = false;
+        window.__pointerLockRequests = 0;
+        window.__fakePointerLock = false;
+        Object.defineProperty(document, 'fullscreenElement', {
+          configurable: true,
+          get: function () { return window.__fakeFullscreen ? document.documentElement : null; }
+        });
+        Object.defineProperty(document, 'pointerLockElement', {
+          configurable: true,
+          get: function () { return window.__fakePointerLock ? document.getElementById('immersive-touch') : null; }
+        });
+        document.documentElement.requestFullscreen = function () {
+          window.__fsRequests += 1;
+          window.__fakeFullscreen = true;
+          document.dispatchEvent(new Event('fullscreenchange'));
+          return Promise.resolve();
+        };
+        document.exitFullscreen = function () {
+          window.__fakeFullscreen = false;
+          document.dispatchEvent(new Event('fullscreenchange'));
+          return Promise.resolve();
+        };
+        document.exitPointerLock = function () {
+          if (!window.__fakePointerLock) return;
+          window.__fakePointerLock = false;
+          document.dispatchEvent(new Event('pointerlockchange'));
+        };
+        document.getElementById('immersive-touch').requestPointerLock = function () {
+          window.__pointerLockRequests += 1;
+          window.__fakePointerLock = true;
+          document.dispatchEvent(new Event('pointerlockchange'));
+          return Promise.resolve();
+        };
+      })()
+    `);
+    // Flat non-immersive mode must ignore gamepads completely.
+    await host.evaluate("window.__mockPad.axes[1] = -1; window.__mockPad.buttons[0].pressed = true;");
+    await delay(350);
+    if (await host.evaluate("window.__padQueries") !== 0) {
+      throw new Error('Flat 2D mode must not poll gamepads');
+    }
+    await host.evaluate("window.__mockPad.axes[1] = 0; window.__mockPad.buttons[0].pressed = false;");
+
+    await host.send('Page.bringToFront');
+    await host.evaluate("document.getElementById('host-immersive').click()");
+    await host.waitFor(
+      "window.ComsitImmersive && window.ComsitImmersive.isActive() && window.ComsitImmersive.getState().webgl",
+      'host immersive enters', 6000
+    );
+    await host.waitFor(
+      "window.ComsitImmersive.getState().videoReady && window.ComsitImmersive.getState().videoElementId === 'preview'",
+      'host immersive video texture ready', 8000
+    );
+    const hostImm0 = await host.evaluate(`({
+      overlay: !document.getElementById('immersive').hidden,
+      inClass: document.body.classList.contains('in-immersive'),
+      state: window.ComsitImmersive.getState(),
+      emoteButtons: document.querySelectorAll('#immersive-emote-menu [data-emote]').length,
+      canvasW: document.getElementById('immersive-canvas').width,
+      canvasH: document.getElementById('immersive-canvas').height,
+      stopEmoteText: document.getElementById('immersive-stop-emote').textContent,
+      stopEmoteHidden: document.getElementById('immersive-stop-emote').hidden,
+      gyroHidden: document.getElementById('immersive-gyro-toggle').hidden
+    })`);
+    if (!hostImm0.overlay || !hostImm0.inClass || !hostImm0.state.active || hostImm0.state.seatCount !== 10 ||
+        hostImm0.emoteButtons !== 4 || hostImm0.canvasW < 100 || hostImm0.canvasH < 100 ||
+        hostImm0.stopEmoteText !== 'Stop emote' || hostImm0.stopEmoteHidden !== true || hostImm0.gyroHidden !== true) {
+      throw new Error('Desktop immersive overlay/scene did not initialize correctly: ' + JSON.stringify(hostImm0));
+    }
+    await host.waitFor("window.__padQueries > 0", 'immersive polls gamepad', 3000);
+    console.log('OK desktop immersive scene + seats + WebGL video texture');
+
+    // E opens the floating options panel; panel never auto-hides; X closes it.
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE', key: 'e', bubbles: true }))");
+    await host.waitFor("window.ComsitImmersive.getState().optionsOpen && document.getElementById('immersive-options').hidden === false", 'E opens options', 2000);
+    const hostPanel = await host.evaluate(`({
+      mic: document.getElementById('imm-mic').textContent,
+      privacy: document.getElementById('imm-privacy').textContent,
+      quality: document.getElementById('imm-quality').textContent,
+      stopHidden: document.getElementById('imm-stop-sharing').hidden,
+      privacyHidden: document.getElementById('imm-privacy').hidden,
+      exitHidden: document.getElementById('imm-exit-flat').hidden,
+      close: document.getElementById('immersive-options-close').textContent
+    })`);
+    if (hostPanel.mic !== 'Mute me' || hostPanel.privacy !== 'Privacy mode: Off' || hostPanel.quality !== 'Quality: 480p' ||
+        hostPanel.stopHidden || hostPanel.privacyHidden || hostPanel.exitHidden || hostPanel.close !== 'X') {
+      throw new Error('Host options panel labels/actions mismatch: ' + JSON.stringify(hostPanel));
+    }
+    await delay(4300);
+    const hostHeld = await host.evaluate("({ open: window.ComsitImmersive.getState().optionsOpen, faded: window.ComsitImmersive.getState().hudFaded, hidden: document.getElementById('immersive-options').hidden })");
+    if (!hostHeld.open || hostHeld.faded || hostHeld.hidden) {
+      throw new Error('Options panel must stay pinned and never auto-hide: ' + JSON.stringify(hostHeld));
+    }
+    // Mirror flat host actions through the panel.
+    await host.evaluate("document.getElementById('imm-quality').click()");
+    await host.waitFor("document.getElementById('imm-quality').textContent === 'Quality: 720p' && document.getElementById('quality').textContent === 'Quality: 720p'", 'panel quality mirrors flat', 2000);
+    await host.evaluate("document.getElementById('imm-mic').click()");
+    await host.waitFor("document.getElementById('imm-mic').textContent === 'Unmute me' && document.getElementById('host-mic').textContent === 'Unmute me'", 'panel mic mirrors flat', 2000);
+    await host.evaluate("document.getElementById('imm-mic').click()");
+    await host.waitFor("document.getElementById('imm-mic').textContent === 'Mute me' && document.getElementById('host-mic').textContent === 'Mute me'", 'panel mic restored', 2000);
+    await host.evaluate("document.getElementById('imm-stop-sharing').click()");
+    await host.waitFor("document.getElementById('confirm-dialog').hidden === false", 'panel stop-sharing confirm', 3000);
+    await host.evaluate("document.getElementById('confirm-no').click()");
+    await host.waitFor("document.getElementById('confirm-dialog').hidden === true && !document.getElementById('immersive-options').hidden", 'confirm cancel keeps immersive panel', 3000);
+    await host.evaluate("document.getElementById('immersive-options-close').click()");
+    await host.waitFor("!window.ComsitImmersive.getState().optionsOpen && document.getElementById('immersive-options').hidden === true", 'X closes options', 2000);
+
+    // HUD fades slowly after keyboard input stops, then returns on input.
+    await delay(4300);
+    if (!(await host.evaluate("window.ComsitImmersive.getState().hudFaded"))) {
+      throw new Error('Immersive HUD should fade after input stops');
+    }
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyD', key: 'd', bubbles: true }))");
+    await host.waitFor("!window.ComsitImmersive.getState().hudFaded", 'HUD returns on input', 1000);
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyD', key: 'd', bubbles: true }))");
+    console.log('OK immersive options panel + E/X + HUD fade');
+
+    // Click/tap a seat via projected screen coordinates -> sit; stand back up.
+    const hostSeatPoint = await host.evaluate("window.ComsitImmersive.projectSeat(10)");
+    if (!hostSeatPoint || !hostSeatPoint.inFront) throw new Error('Seat 10 should project into view: ' + JSON.stringify(hostSeatPoint));
+    await host.evaluate(`
+      (function () {
+        var s = document.getElementById('immersive-touch');
+        var x = ${JSON.stringify(hostSeatPoint.x)};
+        var y = ${JSON.stringify(hostSeatPoint.y)};
+        s.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 7, pointerType: 'mouse', button: 0, buttons: 1, clientX: x, clientY: y, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7, pointerType: 'mouse', button: 0, buttons: 0, clientX: x, clientY: y, bubbles: true }));
+      })()
+    `);
+    await host.waitFor("window.ComsitImmersive.getState().seat === 10", 'click seat 10 to sit', 2000);
+    const standUi = await host.evaluate(`({
+      buttonHidden: document.getElementById('immersive-stand').hidden,
+      hintHidden: document.getElementById('immersive-stand-hint').hidden,
+      hintText: document.getElementById('immersive-stand-hint').textContent,
+      hintNearEmotes: document.getElementById('immersive-stand-hint').previousElementSibling === document.getElementById('immersive-emotes-toggle').parentElement,
+      hintInsideHud: !!document.getElementById('immersive-stand-hint').closest('#immersive-hud'),
+      stateHint: window.ComsitImmersive.getState().standHintVisible
+    })`);
+    if (!standUi.buttonHidden || standUi.hintHidden || standUi.hintText !== 'Press SPACE to stand up' ||
+        !standUi.hintNearEmotes || !standUi.hintInsideHud || standUi.stateHint !== true) {
+      throw new Error('PC should show Press SPACE to stand up hint (not a clickable button) near Emotes: ' + JSON.stringify(standUi));
+    }
+    // Clicking/tapping the floor while seated must NOT accidentally stand up.
+    await host.evaluate(`
+      (function () {
+        var s = document.getElementById('immersive-touch');
+        s.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 70, pointerType: 'mouse', button: 0, buttons: 1, clientX: 640, clientY: 780, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointerup', { pointerId: 70, pointerType: 'mouse', button: 0, buttons: 0, clientX: 640, clientY: 780, bubbles: true }));
+      })()
+    `);
+    await delay(180);
+    if (await host.evaluate("window.ComsitImmersive.getState().seat") !== 10) {
+      throw new Error('Ground click must not leave a seat; only SPACE (PC) or Stand up (phone) should');
+    }
+    await pressSpace(host);
+    await host.waitFor("window.ComsitImmersive.getState().seat === 0", 'SPACE stands up from seat 10', 2000);
+    if (await host.evaluate("document.getElementById('immersive-stand-hint').hidden !== true")) {
+      throw new Error('PC stand hint should hide when standing');
+    }
+
+    // Gamepad A clicks the center reticle onto the seat in front -> sits again.
+    await host.evaluate("window.__mockPad.buttons[0].pressed = true; window.__mockPad.buttons[0].value = 1;");
+    await host.waitFor("window.ComsitImmersive.getState().seat === 10", 'gamepad A clicks seat', 2000);
+    await host.evaluate("window.__mockPad.buttons[0].pressed = false; window.__mockPad.buttons[0].value = 0;");
+    await delay(120);
+    await pressSpace(host);
+    await host.waitFor("window.ComsitImmersive.getState().seat === 0", 'stand after gamepad A via SPACE', 2000);
+
+    // PC WASD movement.
+    const hostPosBeforeW = await host.evaluate("window.ComsitImmersive.getState().position");
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))");
+    await delay(320);
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w', bubbles: true }))");
+    const hostPosAfterW = await host.evaluate("window.ComsitImmersive.getState().position");
+    if (!(hostPosAfterW.z < hostPosBeforeW.z - 0.25)) {
+      throw new Error('W should move camera forward: ' + JSON.stringify({ hostPosBeforeW, hostPosAfterW }));
+    }
+    // PC mouse drag look.
+    const hostYawBeforeDrag = await host.evaluate("window.ComsitImmersive.getState().yaw");
+    await host.evaluate(`
+      (function () {
+        var s = document.getElementById('immersive-touch');
+        s.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 8, pointerType: 'mouse', button: 0, buttons: 1, clientX: 300, clientY: 300, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointermove', { pointerId: 8, pointerType: 'mouse', button: 0, buttons: 1, clientX: 380, clientY: 300, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointerup', { pointerId: 8, pointerType: 'mouse', button: 0, buttons: 0, clientX: 380, clientY: 300, bubbles: true }));
+      })()
+    `);
+    const hostYawAfterDrag = await host.evaluate("window.ComsitImmersive.getState().yaw");
+    if (!(hostYawAfterDrag < hostYawBeforeDrag - 0.1)) {
+      throw new Error('Mouse drag should turn camera: ' + JSON.stringify({ hostYawBeforeDrag, hostYawAfterDrag }));
+    }
+    console.log('OK seats sit/stand + gamepad A + WASD + mouse look');
+
+    // Keyboard emotes 1-4; scared covers camera and blocks move/look; Stop emote appears underneath Emotes.
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit1', key: '1', bubbles: true }))");
+    await host.waitFor("window.ComsitImmersive.getState().emote === 'wave'", 'key 1 wave emote', 1500);
+    const stopEmoteUi = await host.evaluate(`(function () {
+      var stop = document.getElementById('immersive-stop-emote');
+      var emoteBtn = document.getElementById('immersive-emotes-toggle');
+      var sr = stop.getBoundingClientRect();
+      var er = emoteBtn.getBoundingClientRect();
+      return {
+        hidden: stop.hidden,
+        text: stop.textContent,
+        under: sr.top >= er.bottom - 1 && sr.left < er.right && sr.right > er.left
+      };
+    })()`);
+    if (stopEmoteUi.hidden !== false || stopEmoteUi.text !== 'Stop emote' || !stopEmoteUi.under) {
+      throw new Error('Stop emote button should appear directly under Emotes while emoting: ' + JSON.stringify(stopEmoteUi));
+    }
+    await host.evaluate("document.getElementById('immersive-stop-emote').click()");
+    await host.waitFor("window.ComsitImmersive.getState().emote === null && !window.ComsitImmersive.getState().stopEmoteVisible && document.getElementById('immersive-stop-emote').hidden === true", 'stop emote cancels wave', 1500);
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit4', key: '4', bubbles: true }))");
+    await host.waitFor("window.ComsitImmersive.getState().emote === 'scared' && window.ComsitImmersive.getState().cameraBlocked === true", 'key 4 scared emote', 1500);
+    const hostScaredBefore = await host.evaluate("({ pos: window.ComsitImmersive.getState().position, yaw: window.ComsitImmersive.getState().yaw })");
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))");
+    await host.evaluate(`
+      (function () {
+        var s = document.getElementById('immersive-touch');
+        s.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 9, pointerType: 'mouse', button: 0, buttons: 1, clientX: 300, clientY: 300, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointermove', { pointerId: 9, pointerType: 'mouse', button: 0, buttons: 1, clientX: 420, clientY: 300, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointerup', { pointerId: 9, pointerType: 'mouse', button: 0, buttons: 0, clientX: 420, clientY: 300, bubbles: true }));
+      })()
+    `);
+    await delay(300);
+    const hostScaredAfter = await host.evaluate("({ pos: window.ComsitImmersive.getState().position, yaw: window.ComsitImmersive.getState().yaw })");
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w', bubbles: true }))");
+    if (Math.abs(hostScaredAfter.pos.z - hostScaredBefore.pos.z) > 0.001 ||
+        Math.abs(hostScaredAfter.pos.x - hostScaredBefore.pos.x) > 0.001 ||
+        Math.abs(hostScaredAfter.yaw - hostScaredBefore.yaw) > 0.001) {
+      throw new Error('Scared emote must block move and look: ' + JSON.stringify({ hostScaredBefore, hostScaredAfter }));
+    }
+    await host.evaluate("document.getElementById('immersive-stop-emote').click()");
+    await host.waitFor("window.ComsitImmersive.getState().emote === null && window.ComsitImmersive.getState().cameraBlocked === false && !window.ComsitImmersive.getState().stopEmoteVisible", 'stop emote cancels scared/occlusion', 1500);
+    console.log('OK keyboard emotes 1-4 + scared occlusion + stop emote button');
+
+    // Gamepad sticks + D-pad + START + Y; F toggles window fullscreen (documentElement, not video).
+    const hostPosBeforePad = await host.evaluate("window.ComsitImmersive.getState().position");
+    await host.evaluate("window.__mockPad.axes[1] = -1;");
+    await delay(320);
+    await host.evaluate("window.__mockPad.axes[1] = 0;");
+    const hostPosAfterPad = await host.evaluate("window.ComsitImmersive.getState().position");
+    const padDist = Math.hypot(hostPosAfterPad.x - hostPosBeforePad.x, hostPosAfterPad.z - hostPosBeforePad.z);
+    if (!(padDist > 0.25)) throw new Error('Gamepad left stick should move camera: ' + padDist);
+    const hostYawBeforePad = await host.evaluate("window.ComsitImmersive.getState().yaw");
+    await host.evaluate("window.__mockPad.axes[2] = 0.8;");
+    await delay(280);
+    await host.evaluate("window.__mockPad.axes[2] = 0;");
+    const hostYawAfterPad = await host.evaluate("window.ComsitImmersive.getState().yaw");
+    if (!(hostYawAfterPad < hostYawBeforePad - 0.1)) {
+      throw new Error('Gamepad right stick should turn camera: ' + JSON.stringify({ hostYawBeforePad, hostYawAfterPad }));
+    }
+    await host.evaluate("window.__mockPad.buttons[14].pressed = true; window.__mockPad.buttons[14].value = 1;");
+    await host.waitFor("window.ComsitImmersive.getState().emote === 'wave'", 'D-pad left wave emote', 2000);
+    await host.evaluate("window.__mockPad.buttons[14].pressed = false; window.__mockPad.buttons[14].value = 0;");
+    await host.evaluate("window.__mockPad.buttons[9].pressed = true; window.__mockPad.buttons[9].value = 1;");
+    await host.waitFor("window.ComsitImmersive.getState().optionsOpen", 'gamepad START opens options', 2000);
+    await host.evaluate("window.__mockPad.buttons[9].pressed = false; window.__mockPad.buttons[9].value = 0;");
+    await host.evaluate("document.getElementById('immersive-options-close').click()");
+    await host.waitFor("!window.ComsitImmersive.getState().optionsOpen", 'options closed before Y test', 1500);
+    await host.evaluate("window.__mockPad.buttons[3].pressed = true; window.__mockPad.buttons[3].value = 1;");
+    await host.waitFor("window.__fsRequests === 1 && window.ComsitImmersive.getState().fullscreen === true", 'gamepad Y enters fullscreen', 2000);
+    await host.evaluate("window.__mockPad.buttons[3].pressed = false; window.__mockPad.buttons[3].value = 0;");
+    await host.waitFor("window.ComsitImmersive.getState().pointerLocked === true && window.ComsitImmersive.getState().mouseLookFullscreen === true", 'fullscreen locks PC mouselook', 2000);
+    // Fullscreen PC mouselook is always on: a pointermove rotates with no button held.
+    const yawBeforeLockLook = await host.evaluate("window.ComsitImmersive.getState().yaw");
+    await host.evaluate(`
+      (function () {
+        var s = document.getElementById('immersive-touch');
+        var ev = new PointerEvent('pointermove', { pointerId: 71, pointerType: 'mouse', clientX: 400, clientY: 300, bubbles: true });
+        Object.defineProperty(ev, 'movementX', { value: 120 });
+        Object.defineProperty(ev, 'movementY', { value: 0 });
+        s.dispatchEvent(ev);
+      })()
+    `);
+    await delay(120);
+    const yawAfterLockLook = await host.evaluate("window.ComsitImmersive.getState().yaw");
+    if (!(yawAfterLockLook < yawBeforeLockLook - 0.2)) {
+      throw new Error('Fullscreen locked mouselook should turn without mouse drag: ' + JSON.stringify({ yawBeforeLockLook, yawAfterLockLook }));
+    }
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyF', key: 'f', bubbles: true }))");
+    await host.waitFor("window.__fsRequests === 1 && window.ComsitImmersive.getState().fullscreen === false && window.ComsitImmersive.getState().pointerLocked === false", 'F exits fullscreen and releases mouselook', 2000);
+    if (await host.evaluate("window.__fsRequests !== 1")) {
+      throw new Error('Fullscreen must target app documentElement, not the video element');
+    }
+    console.log('OK gamepad sticks/D-pad/START/Y + F window fullscreen + locked PC mouselook');
+
+    // Exit back to flat 2D without dropping the room/video.
+    await host.evaluate("document.getElementById('immersive-exit').click()");
+    await host.waitFor("!window.ComsitImmersive.isActive() && document.getElementById('immersive').hidden === true && !document.body.classList.contains('in-immersive')", 'exit immersive to flat', 2000);
+    if (await host.evaluate("document.getElementById('room-screen').hidden || !document.getElementById('preview').srcObject")) {
+      throw new Error('Returning to flat mode should keep the room and preview stream alive');
+    }
+
+    // Desktop guest immersive: uses guest video element, guest-only options.
+    await guest2.send('Page.bringToFront');
+    await delay(150);
+    await guest2.evaluate("document.getElementById('guest-immersive').click()");
+    await guest2.waitFor("window.ComsitImmersive && window.ComsitImmersive.isActive() && window.ComsitImmersive.getState().webgl", 'guest immersive enters', 5000);
+    await guest2.waitFor("window.ComsitImmersive.getState().videoReady && window.ComsitImmersive.getState().videoElementId === 'guest-video'", 'guest immersive video ready', 6000);
+    await guest2.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE', key: 'e', bubbles: true }))");
+    await guest2.waitFor("window.ComsitImmersive.getState().optionsOpen", 'guest E options', 2000);
+    const guestPanel = await guest2.evaluate(`({
+      privacyHidden: document.getElementById('imm-privacy').hidden,
+      qualityHidden: document.getElementById('imm-quality').hidden,
+      stopHidden: document.getElementById('imm-stop-sharing').hidden,
+      switchHidden: document.getElementById('imm-switch-camera').hidden,
+      leaveHidden: document.getElementById('imm-leave').hidden,
+      exitHidden: document.getElementById('imm-exit-flat').hidden,
+      mic: document.getElementById('imm-mic').textContent
+    })`);
+    if (!guestPanel.privacyHidden || !guestPanel.qualityHidden || !guestPanel.stopHidden || !guestPanel.switchHidden ||
+        guestPanel.leaveHidden || guestPanel.exitHidden || guestPanel.mic !== 'Mute me') {
+      throw new Error('Guest options panel should show only guest controls: ' + JSON.stringify(guestPanel));
+    }
+    await guest2.evaluate("document.getElementById('immersive-options-close').click()");
+    await guest2.evaluate("document.getElementById('immersive-exit').click()");
+    await guest2.waitFor("!window.ComsitImmersive.isActive()", 'guest exits immersive', 2000);
+    console.log('OK guest immersive video texture + guest options + flat return');
+
+    // Phase B: multiplayer presence, seat sync, pose snapshots, remote avatars.
+    await guest2.send('Page.bringToFront');
+    await delay(120);
+    await guest2.evaluate("document.getElementById('guest-immersive').click()");
+    await guest2.waitFor("window.ComsitImmersive.isActive() && window.ComsitImmersive.getState().seat === 2", 'guest re-enters seated in seat 2', 5000);
+    await host.send('Page.bringToFront');
+    await delay(120);
+    await host.evaluate("document.getElementById('host-immersive').click()");
+    await host.waitFor("window.ComsitImmersive.isActive() && window.ComsitImmersive.getState().seat === 0", 'host re-enters standing', 5000);
+    await host.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && u.mode === 'immersive' && u.seated === true && u.worldSeat === 2 && u.frozen === false &&
+        u.flatHandsHidden === false && u.backfaceCount >= 3;
+    })()`, 'host sees guest remote avatar seated in seat 2', 6000);
+    await guest2.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && u.mode === 'immersive' && u.seated === false && u.worldSeat === 0 && u.label.indexOf('Daven') >= 0;
+    })()`, 'guest sees host standing remote avatar', 6000);
+    const hostSeesGuest = await host.evaluate("window.ComsitImmersive.getState().remoteUsers[0]");
+    if (Math.abs(hostSeesGuest.x - (-2.3)) > 0.25 || Math.abs(hostSeesGuest.z - 2.52) > 0.25 ||
+        hostSeesGuest.label.indexOf('Daven (1)') < 0) {
+      throw new Error('Host remote guest placement/label mismatch: ' + JSON.stringify(hostSeesGuest));
+    }
+    console.log('OK presence sync + remote billboard avatars + 2D seated default');
+
+    // Seat changes propagate via control channel + host-authoritative roster.
+    await guest2.send('Page.bringToFront');
+    await delay(100);
+    await pressSpace(guest2);
+    await guest2.waitFor("window.ComsitImmersive.getState().seat === 0", 'guest stands for seat sync via SPACE', 2000);
+    await host.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && u.worldSeat === 0 && u.seated === false && u.mode === 'immersive';
+    })()`, 'host sees guest stand', 5000);
+    const guestSeatPoint = await guest2.evaluate("window.ComsitImmersive.projectSeat(2)");
+    if (!guestSeatPoint || !guestSeatPoint.inFront) throw new Error('Guest seat 2 should be in view: ' + JSON.stringify(guestSeatPoint));
+    await guest2.evaluate(`
+      (function () {
+        var s = document.getElementById('immersive-touch');
+        var x = ${JSON.stringify(guestSeatPoint.x)};
+        var y = ${JSON.stringify(guestSeatPoint.y)};
+        s.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 21, pointerType: 'mouse', button: 0, buttons: 1, clientX: x, clientY: y, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointerup', { pointerId: 21, pointerType: 'mouse', button: 0, buttons: 0, clientX: x, clientY: y, bubbles: true }));
+      })()
+    `);
+    await guest2.waitFor("window.ComsitImmersive.getState().seat === 2", 'guest sits seat 2 again', 2000);
+    await host.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && u.worldSeat === 2 && u.seated === true;
+    })()`, 'host sees guest re-seated', 5000);
+    // Host sits in seat 10 and guest sees the roster seat + seated actor.
+    await host.send('Page.bringToFront');
+    await delay(100);
+    const hostSeatPointB = await host.evaluate("window.ComsitImmersive.projectSeat(10)");
+    if (!hostSeatPointB || !hostSeatPointB.inFront) throw new Error('Host seat 10 should be in view: ' + JSON.stringify(hostSeatPointB));
+    await host.evaluate(`
+      (function () {
+        var s = document.getElementById('immersive-touch');
+        var x = ${JSON.stringify(hostSeatPointB.x)};
+        var y = ${JSON.stringify(hostSeatPointB.y)};
+        s.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 22, pointerType: 'mouse', button: 0, buttons: 1, clientX: x, clientY: y, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointerup', { pointerId: 22, pointerType: 'mouse', button: 0, buttons: 0, clientX: x, clientY: y, bubbles: true }));
+      })()
+    `);
+    await host.waitFor("window.ComsitImmersive.getState().seat === 10", 'host sits seat 10', 2000);
+    await guest2.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && u.worldSeat === 10 && u.seated === true;
+    })()`, 'guest sees host seated in seat 10', 5000);
+    await pressSpace(host);
+    await host.waitFor("window.ComsitImmersive.getState().seat === 0", 'host stands after seat sync via SPACE', 2000);
+    await guest2.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && u.worldSeat === 0 && u.seated === false;
+    })()`, 'guest sees host stand', 5000);
+    await guest2.send('Page.bringToFront');
+    await delay(100);
+    await pressSpace(guest2);
+    await guest2.waitFor("window.ComsitImmersive.getState().seat === 0", 'guest stands for movement via SPACE', 2000);
+    await host.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && u.worldSeat === 0 && u.seated === false;
+    })()`, 'host sees guest standing for movement', 5000);
+    console.log('OK seat sync guest<->host + host-authoritative world seats');
+
+    // Guest pose travels over state DataChannel -> host remote actor follows.
+    await guest2.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))");
+    await delay(320);
+    await guest2.evaluate("window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w', bubbles: true }))");
+    const guestPoseMoved = await guest2.evaluate("window.ComsitImmersive.getState().position");
+    await host.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && Math.abs(u.x - (${guestPoseMoved.x})) < 0.2 && Math.abs(u.z - (${guestPoseMoved.z})) < 0.2;
+    })()`, 'host remote actor follows guest pose', 3000);
+    // Guest turns with mouse drag; remote avatar quad target yaw follows and has stacked backfaces.
+    await guest2.evaluate(`
+      (function () {
+        var s = document.getElementById('immersive-touch');
+        s.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 23, pointerType: 'mouse', button: 0, buttons: 1, clientX: 300, clientY: 300, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointermove', { pointerId: 23, pointerType: 'mouse', button: 0, buttons: 1, clientX: 380, clientY: 300, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointerup', { pointerId: 23, pointerType: 'mouse', button: 0, buttons: 0, clientX: 380, clientY: 300, bubbles: true }));
+      })()
+    `);
+    const guestYawTurned = await guest2.evaluate("window.ComsitImmersive.getState().yaw");
+    await host.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && Math.abs(u.yaw - (${guestYawTurned})) < 0.05 && u.backfaceCount >= 3;
+    })()`, 'host remote avatar follows guest yaw', 3000);
+    await guest2.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit1', key: '1', bubbles: true }))");
+    await guest2.waitFor("window.ComsitImmersive.getState().emote === 'wave'", 'guest emote wave for broadcast', 1500);
+    await host.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && u.emote === 'wave' && u.hands === true && u.emoteId === 1 && u.flatHandsHidden === true;
+    })()`, 'host sees guest wave emote/hand state with static hands hidden', 2500);
+    await guest2.evaluate("document.getElementById('immersive-stop-emote').click()");
+    await guest2.waitFor("window.ComsitImmersive.getState().emote === null", 'guest stops wave emote', 1500);
+    await host.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && u.emote === null && u.hands === false && u.flatHandsHidden === false;
+    })()`, 'host sees static hands return after emote stops', 3000);
+    // Scared emote from another client: hand cubes cover the avatar's eye line, not above the head.
+    await guest2.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit4', key: '4', bubbles: true }))");
+    await guest2.waitFor("window.ComsitImmersive.getState().emote === 'scared' && window.ComsitImmersive.getState().cameraBlocked === true", 'guest scared emote for broadcast', 1500);
+    await host.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      if (!u || u.emote !== 'scared' || u.emoteId !== 4 || u.hands !== true || u.flatHandsHidden !== true) return false;
+      var hw = u.handWorld;
+      return hw && hw.ly > 1.2 && hw.ly < 1.45 && hw.ry > 1.2 && hw.ry < 1.45 &&
+        Math.abs(hw.ly - hw.ry) < 0.05 && hw.scale > 1.5;
+    })()`, 'host sees scared eye-cover hands at avatar face height', 2500);
+    await guest2.evaluate("document.getElementById('immersive-stop-emote').click()");
+    await guest2.waitFor("window.ComsitImmersive.getState().emote === null && window.ComsitImmersive.getState().cameraBlocked === false", 'guest stops scared emote', 1500);
+    await host.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && u.emote === null && u.hands === false && u.flatHandsHidden === false;
+    })()`, 'host sees static hands return after scared stops', 3000);
+    console.log('OK guest pose + yaw-facing avatar + emote/hand state + hidden/restored static hands + scared eye-cover height');
+
+    // Host pose snapshot broadcasts to guest; guest sees host move + emote.
+    await host.send('Page.bringToFront');
+    await delay(150);
+    await host.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && Math.abs(u.facingYaw - u.yaw) < 0.1;
+    })()`, 'host remote avatar quad faces its smoothed yaw', 2500);
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))");
+    await delay(320);
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w', bubbles: true }))");
+    const hostPoseMoved = await host.evaluate("window.ComsitImmersive.getState().position");
+    await guest2.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && Math.abs(u.x - (${hostPoseMoved.x})) < 0.2 && Math.abs(u.z - (${hostPoseMoved.z})) < 0.2;
+    })()`, 'guest remote actor follows host snapshot pose', 3000);
+    await host.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit2', key: '2', bubbles: true }))");
+    await host.waitFor("window.ComsitImmersive.getState().emote === 'clap'", 'host emote clap for snapshot', 1500);
+    await guest2.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && u.emote === 'clap' && u.hands === true && u.emoteId === 2 && u.flatHandsHidden === true;
+    })()`, 'guest sees host clap emote/hand state with static hands hidden', 2500);
+    console.log('OK host pose snapshot broadcast + guest remote emote state');
+
+    // 2D-only user freezes in place (no hands/emote) and exits clean up actors.
+    await guest2.send('Page.bringToFront');
+    await delay(100);
+    await guest2.evaluate("document.getElementById('immersive-exit').click()");
+    await guest2.waitFor("!window.ComsitImmersive.isActive()", 'guest exits to 2D for freeze test', 2000);
+    await host.waitFor(`(function () {
+      var u = window.ComsitImmersive.getState().remoteUsers[0];
+      return u && u.mode === '2d' && u.frozen === true && u.emote === null && u.hands === false && u.seated === false &&
+        u.z > 14.5 && Math.abs(u.z - 16) < 0.25 && Math.abs(u.x - (-4.65)) < 0.25;
+    })()`, 'host sees flat guest standing along the back boundary outside walk bounds', 5000);
+    await host.send('Page.bringToFront');
+    await delay(100);
+    await host.evaluate("document.getElementById('immersive-exit').click()");
+    await host.waitFor("!window.ComsitImmersive.isActive()", 'host exits after Phase B', 2000);
+    console.log('OK 2D frozen remote avatar + immersive cleanup');
+
     // Host Stop sharing and Leave require YES/NO confirmation.
     await host.evaluate("document.getElementById('stop-sharing').click()");
     await host.waitFor("document.getElementById('confirm-dialog').hidden === false", 'stop sharing confirm', 5000);
@@ -496,7 +1011,17 @@ async function main() {
       deviceScaleFactor: 1,
       mobile: true
     });
+    await mobile.addInitScript(`
+      Object.defineProperty(navigator, 'xr', {
+        configurable: true,
+        value: { isSessionSupported: function () { return Promise.resolve(true); } }
+      });
+    `);
     await mobile.navigate(serverUrl);
+    await delay(150);
+    if (await mobile.evaluate("document.body.classList.contains('vr-device')") !== false) {
+      throw new Error('Phone with WebXR support must not be treated as a VR-only headset');
+    }
     const mode = await mobile.evaluate('window.ComsitMedia.captureMode()');
     if (mode !== 'camera') throw new Error('Expected mobile captureMode camera, got ' + mode);
     if (await mobile.evaluate("document.body.classList.contains('mobile-device')") !== true) {
@@ -525,6 +1050,9 @@ async function main() {
     await mobile.waitFor("document.getElementById('status').textContent === 'No room'", 'mobile no-room', 10000);
     await mobile.evaluate("document.getElementById('test-host').click()");
     await mobile.waitFor("!document.getElementById('room-screen').hidden && document.getElementById('room-status').textContent === 'You are hosting'", 'mobile camera host', 15000);
+    if (await mobile.evaluate("window.ComsitImmersive && window.ComsitImmersive.isActive()")) {
+      throw new Error('Flat phone host must stay in flat 2D mode, not auto-enter touchscreen immersive');
+    }
     // In-room portrait must show only the rotate prompt.
     await mobile.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await delay(200);
@@ -623,6 +1151,231 @@ async function main() {
     `, 'guest video after camera switch', 10000);
     console.log('OK mobile camera host + camera switch + guest video');
 
+    // Phone immersive: touch move stick, drag look, top icons, HUD fade, options X-only.
+    await mobile.send('Page.bringToFront');
+    await delay(150);
+    await mobile.evaluate(`
+      (function () {
+        window.__fsRequests = 0;
+        document.documentElement.requestFullscreen = function () {
+          window.__fsRequests += 1;
+          return Promise.resolve();
+        };
+        document.getElementById('host-immersive').click();
+      })()
+    `);
+    await mobile.waitFor(
+      "window.ComsitImmersive && window.ComsitImmersive.isActive() && window.ComsitImmersive.getState().webgl && window.ComsitImmersive.getState().mobile",
+      'mobile immersive enters', 6000
+    );
+    await mobile.waitFor(
+      "window.ComsitImmersive.getState().videoReady && window.ComsitImmersive.getState().videoElementId === 'preview'",
+      'mobile immersive video texture ready', 8000
+    );
+    const mobileImm = await mobile.evaluate(`({
+      overlay: !document.getElementById('immersive').hidden,
+      emoteToggle: document.getElementById('immersive-emotes-toggle').textContent,
+      fullscreen: document.getElementById('immersive-fullscreen').textContent,
+      options: document.getElementById('immersive-options-toggle').textContent,
+      exit: document.getElementById('immersive-exit').textContent
+    })`);
+    if (!mobileImm.overlay || mobileImm.emoteToggle !== 'Emotes' || mobileImm.fullscreen !== 'Fullscreen' ||
+        mobileImm.options !== 'Options' || mobileImm.exit !== 'Flat 2D') {
+      throw new Error('Mobile immersive top icons mismatch: ' + JSON.stringify(mobileImm));
+    }
+    // Phone HUD fades when the screen is untouched, and wakes on touch input.
+    await delay(4300);
+    if (!(await mobile.evaluate("window.ComsitImmersive.getState().hudFaded"))) {
+      throw new Error('Phone immersive HUD should fade after screen is untouched');
+    }
+    await mobile.evaluate("document.getElementById('immersive-touch').dispatchEvent(new PointerEvent('pointermove', { pointerId: 90, pointerType: 'touch', clientX: 500, clientY: 300, bubbles: true }))");
+    await mobile.waitFor("!window.ComsitImmersive.getState().hudFaded", 'phone HUD returns on touch', 1000);
+
+    // Left-side virtual thumbstick moves; appears under thumb.
+    const mobilePosBefore = await mobile.evaluate("window.ComsitImmersive.getState().position");
+    await mobile.evaluate(`
+      (function () {
+        var s = document.getElementById('immersive-touch');
+        s.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 11, pointerType: 'touch', clientX: 150, clientY: 300, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointermove', { pointerId: 11, pointerType: 'touch', clientX: 150, clientY: 230, bubbles: true }));
+      })()
+    `);
+    await mobile.waitFor("document.getElementById('immersive-stick').hidden === false", 'virtual stick visible', 1000);
+    await delay(330);
+    await mobile.evaluate("document.getElementById('immersive-touch').dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, pointerType: 'touch', clientX: 150, clientY: 230, bubbles: true }))");
+    const mobilePosAfter = await mobile.evaluate("window.ComsitImmersive.getState().position");
+    if (!(mobilePosAfter.z < mobilePosBefore.z - 0.25)) {
+      throw new Error('Phone virtual stick should move forward: ' + JSON.stringify({ mobilePosBefore, mobilePosAfter }));
+    }
+    if (await mobile.evaluate("document.getElementById('immersive-stick').hidden") !== true) {
+      throw new Error('Virtual stick should hide on touch release');
+    }
+
+    // Tap a seat to sit, then stand.
+    const mobileSeatPoint = await mobile.evaluate("window.ComsitImmersive.projectSeat(8)");
+    if (!mobileSeatPoint || !mobileSeatPoint.inFront) throw new Error('Phone seat 8 should be in view: ' + JSON.stringify(mobileSeatPoint));
+    await mobile.evaluate(`
+      (function () {
+        var s = document.getElementById('immersive-touch');
+        var x = ${JSON.stringify(mobileSeatPoint.x)};
+        var y = ${JSON.stringify(mobileSeatPoint.y)};
+        s.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 13, pointerType: 'touch', clientX: x, clientY: y, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointerup', { pointerId: 13, pointerType: 'touch', clientX: x, clientY: y, bubbles: true }));
+      })()
+    `);
+    await mobile.waitFor("window.ComsitImmersive.getState().seat === 8", 'phone tap seat 8', 2000);
+    const phoneStandUi = await mobile.evaluate(`({
+      hidden: document.getElementById('immersive-stand').hidden,
+      text: document.getElementById('immersive-stand').textContent,
+      hintHidden: document.getElementById('immersive-stand-hint').hidden
+    })`);
+    if (phoneStandUi.hidden !== false || phoneStandUi.text !== 'Stand up' || phoneStandUi.hintHidden !== true) {
+      throw new Error('Phone should show clickable Stand up button (not PC SPACE hint) while seated: ' + JSON.stringify(phoneStandUi));
+    }
+    await mobile.evaluate("document.getElementById('immersive-stand').click()");
+    await mobile.waitFor("window.ComsitImmersive.getState().seat === 0", 'phone stand up', 2000);
+
+    // Right-side touch drag looks around.
+    const mobileYawBefore = await mobile.evaluate("window.ComsitImmersive.getState().yaw");
+    await mobile.evaluate(`
+      (function () {
+        var s = document.getElementById('immersive-touch');
+        s.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 12, pointerType: 'touch', clientX: 600, clientY: 200, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointermove', { pointerId: 12, pointerType: 'touch', clientX: 680, clientY: 200, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointerup', { pointerId: 12, pointerType: 'touch', clientX: 680, clientY: 200, bubbles: true }));
+      })()
+    `);
+    const mobileYawAfter = await mobile.evaluate("window.ComsitImmersive.getState().yaw");
+    if (!(mobileYawAfter < mobileYawBefore - 0.1)) {
+      throw new Error('Phone right-side touch drag should look: ' + JSON.stringify({ mobileYawBefore, mobileYawAfter }));
+    }
+
+    // Top icons: emote picker, options popup closes only with X, fullscreen.
+    await mobile.evaluate("document.getElementById('immersive-emotes-toggle').click()");
+    await mobile.waitFor("window.ComsitImmersive.getState().emoteMenuOpen && document.getElementById('immersive-emote-menu').hidden === false", 'phone emote menu', 1500);
+    await mobile.evaluate("document.querySelector('#immersive-emote-menu [data-emote=\"2\"]').click()");
+    await mobile.waitFor("window.ComsitImmersive.getState().emote === 'clap' && !window.ComsitImmersive.getState().emoteMenuOpen", 'phone emote picker clap', 1500);
+    await mobile.waitFor("window.ComsitImmersive.getState().stopEmoteVisible === true && document.getElementById('immersive-stop-emote').hidden === false", 'phone stop emote button appears', 1000);
+    await mobile.evaluate("document.getElementById('immersive-stop-emote').click()");
+    await mobile.waitFor("window.ComsitImmersive.getState().emote === null && window.ComsitImmersive.getState().stopEmoteVisible === false", 'phone stop emote stops clap', 1500);
+    await mobile.evaluate("document.getElementById('immersive-options-toggle').click()");
+    await mobile.waitFor("window.ComsitImmersive.getState().optionsOpen", 'phone options open', 1500);
+    await mobile.evaluate("document.getElementById('immersive-options-toggle').click()");
+    await delay(120);
+    if (!(await mobile.evaluate("window.ComsitImmersive.getState().optionsOpen"))) {
+      throw new Error('Phone options popup should not close from its top icon; only X closes it');
+    }
+    await mobile.evaluate("document.getElementById('immersive-options-close').click()");
+    await mobile.waitFor("!window.ComsitImmersive.getState().optionsOpen", 'phone options X close', 1500);
+    await mobile.evaluate("document.getElementById('immersive-fullscreen').click()");
+    await mobile.waitFor("window.__fsRequests === 1", 'phone fullscreen toggles app window', 1500);
+    await mobile.evaluate("document.getElementById('immersive-exit').click()");
+    await mobile.waitFor("!window.ComsitImmersive.isActive() && document.getElementById('room-screen').hidden === false", 'phone exit to flat', 2000);
+    console.log('OK phone immersive touch stick/look + tap seat + top icons + HUD fade');
+
+    // Phone opt-in XR 3DOF: stereo SBS + gyro head look via DeviceOrientation.
+    await mobile.evaluate("document.getElementById('host-immersive').click()");
+    await mobile.waitFor("window.ComsitImmersive.isActive() && window.ComsitImmersive.getState().mobile", 'phone re-enters for XR 3DOF test', 4000);
+    await mobile.waitFor("window.ComsitImmersive.getState().gyroSupported === true && window.ComsitImmersive.getState().gyroToggleVisible === true && document.getElementById('immersive-gyro-toggle').hidden === false", 'phone shows opt-in XR 3DOF button', 2000);
+    if (await mobile.evaluate("document.getElementById('immersive-gyro-toggle').textContent") !== 'XR 3DOF') {
+      throw new Error('Phone XR toggle should start as XR 3DOF');
+    }
+    await mobile.evaluate("document.getElementById('immersive-gyro-toggle').click()");
+    await mobile.waitFor("window.ComsitImmersive.getState().stereoActive === true && window.ComsitImmersive.getState().gyroActive === true && document.getElementById('immersive-gyro-toggle').textContent === 'Exit XR'", 'phone enters opt-in XR stereo/gyro mode', 2000);
+    const beforeGyro = await mobile.evaluate("({ yaw: window.ComsitImmersive.getState().yaw, pitch: window.ComsitImmersive.getState().pitch, roll: window.ComsitImmersive.getState().roll })");
+    await mobile.evaluate(`
+      (function () {
+        function fire(alpha, beta, gamma) {
+          var ev = new Event('deviceorientation');
+          Object.defineProperty(ev, 'alpha', { value: alpha });
+          Object.defineProperty(ev, 'beta', { value: beta });
+          Object.defineProperty(ev, 'gamma', { value: gamma });
+          window.dispatchEvent(ev);
+        }
+        fire(0, 90, 0);
+        fire(30, 60, 15);
+      })()
+    `);
+    await mobile.waitFor(`(function () {
+      var s = window.ComsitImmersive.getState();
+      return Math.abs(s.yaw - (${beforeGyro.yaw})) > 0.05 ||
+        Math.abs(s.pitch - (${beforeGyro.pitch})) > 0.05 ||
+        Math.abs(s.roll - (${beforeGyro.roll})) > 0.05;
+    })()`, 'gyro orientation drives camera head look', 1500);
+    await mobile.evaluate("document.getElementById('immersive-gyro-toggle').click()");
+    await mobile.waitFor("window.ComsitImmersive.getState().stereoActive === false && window.ComsitImmersive.getState().gyroActive === false && document.getElementById('immersive-gyro-toggle').textContent === 'XR 3DOF'", 'phone exits XR stereo/gyro mode', 1500);
+    await mobile.evaluate("document.getElementById('immersive-exit').click()");
+    await mobile.waitFor("!window.ComsitImmersive.isActive()", 'phone exits after XR 3DOF test', 2000);
+    console.log('OK phone XR 3DOF opt-in stereo + gyro head look');
+
+    // VR remote avatars hide their flat drawn hands (real hand cubes always present) and face yaw.
+    await mobile.evaluate(`
+      (function () {
+        var av = window.Comsit.avatar.sanitize({});
+        window.ComsitImmersive.setRemoteUsers([{
+          id: 'vr_probe', name: 'VRUser', mode: 'vr', worldSeat: 0, avatar: av,
+          x: 0, z: 5, yaw: 1.25, speaking: false, hands: false, emoteId: 0,
+          handLx: -0.3, handLy: -0.26, handRx: 0.3, handRy: -0.26
+        }]);
+      })()
+    `);
+    const vrProbe = await mobile.evaluate("window.ComsitImmersive.getState().remoteUsers[0]");
+    if (!vrProbe || vrProbe.flatHandsHidden !== true || vrProbe.hands !== true || vrProbe.backfaceCount < 3 ||
+        Math.abs(vrProbe.facingYaw - 1.25) > 0.01) {
+      throw new Error('VR remote avatar should hide flat hands, show hand cubes, and face its yaw: ' + JSON.stringify(vrProbe));
+    }
+    await mobile.evaluate("window.ComsitImmersive.setRemoteUsers([])");
+
+    // A true VR device always enters immersive mode and has no flat escape.
+    const vrTarget = await newPageTarget(debugPort);
+    const vr = new Page(vrTarget.webSocketDebuggerUrl);
+    pages.push(vr);
+    await vr.open();
+    await vr.init();
+    await vr.addInitScript(`
+      Object.defineProperty(navigator, 'xr', {
+        configurable: true,
+        value: { isSessionSupported: function () { return Promise.resolve(true); } }
+      });
+    `);
+    await vr.navigate(serverUrl + '?debug=device');
+    await vr.send('Page.bringToFront');
+    await vr.waitFor("document.body.classList.contains('vr-device')", 'vr device detected', 4000);
+    await vr.waitFor("document.getElementById('device-debug-badge') && document.getElementById('device-debug-badge').textContent.indexOf('form=headset') >= 0 && document.getElementById('device-debug-badge').textContent.indexOf('canVR=true') >= 0", 'device debug badge shows detection', 2000);
+    await vr.evaluate(`
+      document.getElementById('name').value = 'VrGuest';
+      document.getElementById('room').value = 'PhoneRoom';
+      document.getElementById('code').value = 'Cam1';
+      document.getElementById('join').click();
+    `);
+    await vr.waitFor("!document.getElementById('room-screen').hidden && window.ComsitImmersive && window.ComsitImmersive.isActive()", 'vr auto immersive', 12000);
+    const vrState = await vr.evaluate(`({
+      vrOnly: window.ComsitImmersive.getState().vrOnly,
+      exitHidden: document.getElementById('immersive-exit').hidden,
+      flatExitHidden: document.getElementById('imm-exit-flat').hidden,
+      flatButtonHidden: document.getElementById('guest-immersive').hidden,
+      standButtonHidden: document.getElementById('immersive-stand').hidden,
+      standHintHidden: document.getElementById('immersive-stand-hint').hidden,
+      vrClass: document.body.classList.contains('vr-device')
+    })`);
+    if (!vrState.vrOnly || !vrState.exitHidden || !vrState.flatExitHidden || !vrState.flatButtonHidden ||
+        !vrState.standButtonHidden || !vrState.standHintHidden || !vrState.vrClass) {
+      throw new Error('VR device should be locked to immersive mode: ' + JSON.stringify(vrState));
+    }
+    await vr.evaluate("document.getElementById('immersive-exit').click()");
+    await delay(150);
+    const vrStill = await vr.evaluate("({ active: window.ComsitImmersive.isActive(), status: document.getElementById('immersive-status').textContent })");
+    if (!vrStill.active || vrStill.status !== 'VR is always immersive') {
+      throw new Error('VR device must never leave immersive mode: ' + JSON.stringify(vrStill));
+    }
+    console.log('OK VR device always immersive (no flat escape)');
+
+    // Detection test override: ?device=flat opts a headset-capable browser out of VR-only mode.
+    await vr.navigate(serverUrl + '?device=flat&debug=device');
+    await vr.waitFor("window.Comsit && window.Comsit.deviceDetect && document.getElementById('device-debug-badge') && document.getElementById('device-debug-badge').textContent.indexOf('(flat override)') >= 0", 'device flat override badge', 3000);
+    await vr.waitFor("!document.body.classList.contains('vr-device') && !window.ComsitImmersive.isActive()", 'device flat override stays flat', 2000);
+    console.log('OK device debug badge + ?device=flat override');
+
     // Firefox desktop should warn about missing screen-audio support before hosting,
     // but still allow hosting without sound.
     const firefoxTarget = await newPageTarget(debugPort);
@@ -671,6 +1424,22 @@ async function main() {
       throw new Error('Prefs not saved: ' + JSON.stringify(savedPrefs));
     }
     await firefox.evaluate(`
+      (function () {
+        var move = document.getElementById('pref-move-deadzone');
+        move.value = '0.45';
+        move.dispatchEvent(new Event('input', { bubbles: true }));
+        var look = document.getElementById('pref-look-deadzone');
+        look.value = '0.65';
+        look.dispatchEvent(new Event('input', { bubbles: true }));
+      })()
+    `);
+    const savedControls = await firefox.evaluate("JSON.parse(localStorage.getItem('comsit.controls.v1'))");
+    if (!savedControls || savedControls.moveDeadzone !== 0.45 || savedControls.lookDeadzone !== 0.65 ||
+        await firefox.evaluate("document.getElementById('pref-move-value').textContent") !== '45%' ||
+        await firefox.evaluate("document.getElementById('pref-look-value').textContent") !== '65%') {
+      throw new Error('Deadzone preferences should save separately: ' + JSON.stringify(savedControls));
+    }
+    await firefox.evaluate(`
       document.getElementById('room').value = 'FfRoom';
       document.getElementById('code').value = 'Ff1';
       document.getElementById('join').click();
@@ -710,13 +1479,29 @@ async function main() {
     if (clearedPrefs.remember !== false || clearedPrefs.name !== undefined || clearedPrefs.avatar !== undefined) {
       throw new Error('Unchecking remember should clear saved name/avatar: ' + JSON.stringify(clearedPrefs));
     }
+    const controlsAfterOptOut = await firefox.evaluate("JSON.parse(localStorage.getItem('comsit.controls.v1'))");
+    if (!controlsAfterOptOut || controlsAfterOptOut.moveDeadzone !== 0.45 || controlsAfterOptOut.lookDeadzone !== 0.65) {
+      throw new Error('Deadzone preferences must persist when remember name/avatar is unchecked: ' + JSON.stringify(controlsAfterOptOut));
+    }
     await firefox.navigate(serverUrl);
     if (await firefox.evaluate("document.getElementById('name').value") !== '' ||
         await firefox.evaluate("document.getElementById('avatar-hair-style').value") !== 'short' ||
         await firefox.evaluate("document.getElementById('remember-prefs').checked !== false")) {
       throw new Error('Unchecked remember should give blank name/default avatar and stay unchecked');
     }
-    console.log('OK Firefox audio warning + host without sound + local prefs persistence/opt-out');
+    const restoredControls = await firefox.evaluate(`({
+      move: document.getElementById('pref-move-deadzone').value,
+      look: document.getElementById('pref-look-deadzone').value,
+      moveText: document.getElementById('pref-move-value').textContent,
+      lookText: document.getElementById('pref-look-value').textContent,
+      immersivePrefs: window.ComsitImmersive.getPrefs()
+    })`);
+    if (restoredControls.move !== '0.45' || restoredControls.look !== '0.65' ||
+        restoredControls.moveText !== '45%' || restoredControls.lookText !== '65%' ||
+        restoredControls.immersivePrefs.moveDeadzone !== 0.45 || restoredControls.immersivePrefs.lookDeadzone !== 0.65) {
+      throw new Error('Deadzone preferences should restore on reload: ' + JSON.stringify(restoredControls));
+    }
+    console.log('OK Firefox audio warning + host without sound + local prefs persistence/opt-out + deadzones');
 
     for (const page of pages) {
       if (page.consoleErrors.length) throw new Error('Console errors: ' + page.consoleErrors.join(' | '));

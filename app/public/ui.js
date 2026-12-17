@@ -47,6 +47,12 @@
     setText('privacy', copy.privacyOff);
     setText('stop-sharing', copy.stopSharing);
     setText('leave', copy.leave);
+    setText('host-immersive', copy.enterImmersive);
+    setText('guest-immersive', copy.enterImmersive);
+    setText('control-prefs-summary', copy.controlPrefsTitle);
+    setText('pref-move-label', copy.moveDeadzoneLabel);
+    setText('pref-look-label', copy.lookDeadzoneLabel);
+    setText('pref-controls-hint', copy.controlPrefsHint);
     setText('portrait-text', copy.rotate);
     setText('portrait-continue', copy.portraitContinue);
     setText('legal-rights', copy.legalRights);
@@ -147,6 +153,50 @@
     $('guest-fullscreen').addEventListener('click', function () {
       toggleFullscreen($('guest-video'));
     });
+    $('host-immersive').addEventListener('click', function () {
+      if (typeof handlers.onEnterImmersive === 'function') handlers.onEnterImmersive();
+    });
+    $('guest-immersive').addEventListener('click', function () {
+      if (typeof handlers.onEnterImmersive === 'function') handlers.onEnterImmersive();
+    });
+    $('pref-move-deadzone').addEventListener('input', onDeadzoneInput);
+    $('pref-look-deadzone').addEventListener('input', onDeadzoneInput);
+  }
+
+  function onDeadzoneInput() {
+    var prefs = readDeadzoneInputs();
+    setDeadzoneControls(prefs);
+    if (window.ComsitImmersive && typeof window.ComsitImmersive.refreshPrefs === 'function') {
+      window.ComsitImmersive.refreshPrefs();
+    }
+    if (window.Comsit && window.Comsit.controlPrefs) {
+      window.Comsit.controlPrefs.save(prefs);
+    }
+  }
+
+  function readDeadzoneInputs() {
+    var move = parseFloat($('pref-move-deadzone') ? $('pref-move-deadzone').value : '0.2');
+    var look = parseFloat($('pref-look-deadzone') ? $('pref-look-deadzone').value : '0.2');
+    return {
+      moveDeadzone: isFinite(move) ? move : 0.2,
+      lookDeadzone: isFinite(look) ? look : 0.2
+    };
+  }
+
+  function formatDeadzone(value) {
+    var n = Number(value);
+    if (!isFinite(n)) n = 0;
+    return Math.round(n * 100) + '%';
+  }
+
+  function setDeadzoneControls(prefs) {
+    var p = prefs || { moveDeadzone: 0.2, lookDeadzone: 0.2 };
+    var move = $('pref-move-deadzone');
+    var look = $('pref-look-deadzone');
+    if (move) move.value = String(p.moveDeadzone);
+    if (look) look.value = String(p.lookDeadzone);
+    setText('pref-move-value', formatDeadzone(p.moveDeadzone));
+    setText('pref-look-value', formatDeadzone(p.lookDeadzone));
   }
 
   function toggleFullscreen(video) {
@@ -445,6 +495,18 @@
     setText(id, text || '');
   }
 
+  function setImmersionButtonText(text) {
+    setText('host-immersive', text || copy.enterImmersive);
+    setText('guest-immersive', text || copy.enterImmersive);
+  }
+
+  function showImmersionButtons(show) {
+    var hostBtn = $('host-immersive');
+    var guestBtn = $('guest-immersive');
+    if (hostBtn) hostBtn.hidden = !show;
+    if (guestBtn) guestBtn.hidden = !show;
+  }
+
   function setSpeaking(peerId, speaking) {
     var ul = $('roster');
     if (!ul || !peerId) return;
@@ -598,6 +660,10 @@
     setGuestAudioStream: setGuestAudioStream,
     primeGuestVideoPlayback: primeGuestVideoPlayback,
     setButtonText: setButtonText,
+    setImmersionButtonText: setImmersionButtonText,
+    showImmersionButtons: showImmersionButtons,
+    setDeadzoneControls: setDeadzoneControls,
+    readDeadzoneInputs: readDeadzoneInputs,
     setSpeaking: setSpeaking,
     setQualityLabel: setQualityLabel,
     readFields: readFields,
