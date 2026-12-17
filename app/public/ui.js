@@ -58,6 +58,13 @@
     setText('legal-rights', copy.legalRights);
     setText('legal-terms', copy.legalTerms);
     setText('legal-abuse-label', copy.legalAbuse);
+    setText('open-source-text', copy.openSourceNotice);
+    setText('open-source-link', copy.openSourceLink);
+    var repoLink = $('open-source-link');
+    if (repoLink) {
+      repoLink.href = copy.repoUrl || 'https://github.com/bigelod/comsit';
+      repoLink.setAttribute('aria-label', copy.openSourceLink + ' (opens in a new tab)');
+    }
     var abuseLink = $('legal-abuse');
     if (abuseLink) {
       abuseLink.textContent = copy.legalAbuseEmail;

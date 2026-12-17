@@ -152,10 +152,9 @@ active room that renders the same host/guest video on a 3D drive-in screen.
   [10-IMMERSIVE-PHASE-B.md](10-IMMERSIVE-PHASE-B.md) (presence/seat sync, pose
   snapshots over `state`, remote avatars, frozen 2D users, host-authoritative
   seat validation).
-- Phase C: WebXR `immersive-vr` session rendering stereo, controller input (laser
-  pointer in menu with right trigger, left stick move, right stick turn, left
-  controller Y toggle menu, hand cubes following controllers when present), VR
-  deadzones wired through `controlPrefs`.
+- Phase C was implemented after this document — see
+  [15-WEBXR-PHASE-C.md](15-WEBXR-PHASE-C.md) (real WebXR session, controllers,
+  laser menu/seats, stick deadzones, hand cubes, in-VR confirm, Exit VR).
 
 ## Verification
 

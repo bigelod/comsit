@@ -207,6 +207,7 @@ test('URL device/xr overrides persist in session storage and clear with auto/on'
   }));
   assert.equal(xrOff.canVR, false);
   assert.equal(xrOff.canAR, false);
+  assert.equal(xrOff.xrOff, true);
   assert.equal(xrOffStorage.getItem(D.STORE_XR_KEY), '1');
   const xrOffPersist = await D.detectDevice(env({
     userAgent: DESKTOP_UA,

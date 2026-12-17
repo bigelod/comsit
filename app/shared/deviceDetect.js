@@ -253,6 +253,7 @@
       hasVRToken: false,
       ua: typeof ua === 'string' ? ua : '',
       forcedFlat: false,
+      xrOff: false,
       overridden: false,
       override: null,
       realForm: 'desktop'
@@ -308,6 +309,7 @@
           hasVRToken: hasVRToken,
           ua: env.ua || '',
           forcedFlat: false,
+          xrOff: !!override.xrOff,
           overridden: false,
           override: null,
           realForm: form

@@ -62,7 +62,9 @@
         z: z,
         eyeY: 1.32,
         standX: x,
-        standZ: z + 1.25,
+        // Stand up on the front (screen-facing) side of the chair, matching the
+        // seated facing direction, rather than behind the backrest.
+        standZ: z - 1.25,
         standY: 1.68
       });
     }

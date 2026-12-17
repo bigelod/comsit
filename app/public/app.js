@@ -665,7 +665,12 @@
       stopSharingText: copy.stopSharing,
       leaveText: copy.leave,
       exitFlatText: copy.exitFlat,
-      vrOnly: state.vrOnly
+      vrOnly: state.vrOnly,
+      canVR: !!(state.deviceInfo && state.deviceInfo.canVR && !state.deviceInfo.forcedFlat),
+      forcedFlat: !!(state.deviceInfo && (state.deviceInfo.forcedFlat || state.deviceInfo.xrOff)),
+      deviceForm: state.deviceInfo && state.deviceInfo.form
+        ? state.deviceInfo.form
+        : (Media.isMobileDevice() ? 'phone' : 'desktop')
     });
   }
 
@@ -985,6 +990,11 @@
       localSeat: state.immersiveSeat,
       vrOnly: state.vrOnly,
       mobile: Media.isMobileDevice(),
+      canVR: !!(state.deviceInfo && state.deviceInfo.canVR && !state.deviceInfo.forcedFlat),
+      forcedFlat: !!(state.deviceInfo && (state.deviceInfo.forcedFlat || state.deviceInfo.xrOff)),
+      deviceForm: state.deviceInfo && state.deviceInfo.form
+        ? state.deviceInfo.form
+        : (Media.isMobileDevice() ? 'phone' : 'desktop'),
       initialStatus: baseImmersiveStatus(),
       occupiedSeats: occupiedSeatsByOthers()
     });
@@ -2783,10 +2793,13 @@
   function requestHostConfirm(action) {
     if (!state.active || state.role !== 'host') return;
     state.confirmAction = action;
-    UI.showConfirmDialog(action === 'leave' ? copy.confirmLeaveHost : copy.confirmStopSharing);
+    var text = action === 'leave' ? copy.confirmLeaveHost : copy.confirmStopSharing;
+    UI.showConfirmDialog(text);
+    if (Immersive && typeof Immersive.showVRConfirm === 'function') Immersive.showVRConfirm(text);
   }
 
   function onConfirmYes() {
+    if (Immersive && typeof Immersive.clearVRConfirm === 'function') Immersive.clearVRConfirm();
     if (!state.active || state.role !== 'host') {
       UI.hideConfirmDialog();
       state.confirmAction = null;
@@ -2803,6 +2816,7 @@
   }
 
   function onConfirmNo() {
+    if (Immersive && typeof Immersive.clearVRConfirm === 'function') Immersive.clearVRConfirm();
     state.confirmAction = null;
     UI.hideConfirmDialog();
   }
@@ -3061,7 +3075,11 @@
       },
       onSeatRequest: onImmersiveSeatRequest,
       onSeatChange: onImmersiveSeatChange,
-      onAction: onImmersiveAction
+      onAction: onImmersiveAction,
+      onVRConfirm: function (yes) {
+        if (yes) onConfirmYes();
+        else onConfirmNo();
+      }
     });
   }
   restoreLocalPrefs();

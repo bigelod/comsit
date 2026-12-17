@@ -533,6 +533,17 @@ input[aria-invalid="true"] {
   margin: 0;
 }
 
+.open-source {
+  margin: 18px 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+.open-source a {
+  color: var(--accent);
+}
+
 .legal {
   margin-top: 24px;
   padding-top: 16px;
@@ -749,6 +760,11 @@ body.in-immersive {
 .imm-icon.imm-stop-emote {
   border-color: rgba(255, 209, 102, 0.55);
   color: #ffe6a8;
+}
+
+.imm-icon.imm-vr {
+  border-color: rgba(124, 196, 255, 0.6);
+  color: #cfe9ff;
 }
 
 .imm-stand-hint {

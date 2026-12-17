@@ -40,6 +40,8 @@ test('seat layout is 2 rows of 5 unique seats facing the screen', () => {
     assert.equal(typeof seat.x, 'number');
     assert.equal(typeof seat.z, 'number');
     assert.ok(seat.z > 0);
+    assert.equal(seat.standX, seat.x);
+    assert.ok(seat.standZ < seat.z, 'stand position must be in front of the seat toward the screen');
   }
   assert.deepEqual(Array.from(rows).sort(), [0, 1]);
   assert.equal(cols.size, 5);

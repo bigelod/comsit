@@ -12,6 +12,9 @@
   return {
     appTitle: 'comsit',
     tagline: 'Virtually sit together. No accounts.',
+    openSourceNotice: 'comsit is open source.',
+    openSourceLink: 'View the code on GitHub',
+    repoUrl: 'https://github.com/bigelod/comsit',
 
     avatarTitle: 'Avatar',
     immersivePreview: 'Immersive Preview',
@@ -112,6 +115,10 @@
     xrModeOn: 'XR 3DOF mode on',
     gyroDenied: 'Gyroscope permission denied',
     gyroUnavailable: 'Gyroscope not available',
+    enterVR: 'Enter VR',
+    tryPCVR: 'Try PC VR',
+    xrUnavailable: 'WebXR is not available here',
+    xrTryFailed: 'Could not start VR. Staying in immersive mode.',
     fullscreenExit: 'Exit fullscreen',
     emoteWave: 'Wave hello',
     emoteClap: 'Clap',

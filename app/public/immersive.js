@@ -32,9 +32,14 @@
   var standBtn = null;
   var standHintEl = null;
   var gyroToggleBtn = null;
+  var xrEnterBtn = null;
   var exitBtn = null;
   var reticleEl = null;
   var panelEls = {};
+  var vrPanelInfo = {};
+  var deviceCanVR = false;
+  var deviceForm = '';
+  var xrForcedFlat = false;
 
   var cb = {};
   var initialized = false;
@@ -68,7 +73,6 @@
   var glowTexture = null;
   var remoteHandGeo = null;
   var remoteAvatarGeo = null;
-  var remoteBackfaceMaterial = null;
 
   var localSeat = 0;
   var yaw = 0;
@@ -97,6 +101,30 @@
   var gyroRelQuat = null;
   var gyroCamQuat = null;
   var gyroCamEuler = null;
+
+  // Phase C WebXR session / controllers / in-headset laser menu state.
+  var xrPresenting = false;
+  var xrSession = null;
+  var xrRig = null;
+  var xrControllers = [];
+  var xrHandGeo = null;
+  var xrRaycaster = null;
+  var xrRayOrigin = null;
+  var xrRayDir = null;
+  var xrMoveDir = null;
+  var xrMoveRight = null;
+  var xrHandWorldVec = null;
+  var xrHandLocalVec = null;
+  var vrMenuCanvas = null;
+  var vrMenuContext = null;
+  var vrMenuTexture = null;
+  var vrMenuMesh = null;
+  var vrMenuOpen = false;
+  var vrMenuHover = null;
+  var vrMenuButtons = [];
+  var vrConfirmActive = false;
+  var vrConfirmText = '';
+  var vrPointerDot = null;
   var localAvatar = null;
   var localPrefs = { moveDeadzone: 0.2, lookDeadzone: 0.2 };
 
@@ -256,6 +284,10 @@
     var info = data || {};
     role = info.role === 'host' ? 'host' : 'guest';
     vrOnly = !!info.vrOnly;
+    vrPanelInfo = info;
+    deviceCanVR = !!info.canVR;
+    xrForcedFlat = !!info.forcedFlat;
+    if (typeof info.deviceForm === 'string' && info.deviceForm) deviceForm = info.deviceForm;
     if (panelEls.mic) {
       panelEls.mic.textContent = info.micText || copy.micOff;
       panelEls.mic.hidden = false;
@@ -287,6 +319,8 @@
     if (exitBtn) exitBtn.hidden = vrOnly;
     updateStandUi();
     updateGyroUi();
+    updateXRButton();
+    if (xrPresenting && vrMenuOpen) drawVRMenu();
   }
 
   function updateFullscreenLabel() {
@@ -338,7 +372,8 @@
   }
 
   function updateGyroUi() {
-    var show = active && isMobileLayout && !vrOnly && supportsGyroOrientation();
+    var show = active && isMobileLayout && deviceForm !== 'headset' &&
+      deviceForm !== 'standalone-vr' && !vrOnly && supportsGyroOrientation();
     if (!gyroToggleBtn) return;
     gyroToggleBtn.hidden = !show;
     var label = stereoActive
@@ -665,6 +700,12 @@
     if ('outputEncoding' in renderer && THREE.sRGBEncoding) {
       try { renderer.outputEncoding = THREE.sRGBEncoding; } catch (err2) { /* ignore */ }
     }
+    if (renderer.xr) {
+      try {
+        renderer.xr.enabled = true;
+        renderer.xr.setReferenceSpaceType('local-floor');
+      } catch (errXr) { /* ignore */ }
+    }
 
     scene = new THREE.Scene();
     scene.background = new THREE.Color(0x050812);
@@ -673,10 +714,20 @@
     camera = new THREE.PerspectiveCamera(70, (window.innerWidth || 1280) / (window.innerHeight || 720), 0.05, 220);
     camera.rotation.order = 'YXZ';
     camera.position.set(0, 1.68, 9.6);
-    scene.add(camera);
+    xrRig = new THREE.Group();
+    xrRig.position.set(0, 0, 0);
+    scene.add(xrRig);
+    xrRig.add(camera);
 
     raycaster = new THREE.Raycaster();
     ndcVector = new THREE.Vector2();
+    xrRaycaster = new THREE.Raycaster();
+    xrRayOrigin = new THREE.Vector3();
+    xrRayDir = new THREE.Vector3();
+    xrMoveDir = new THREE.Vector3();
+    xrMoveRight = new THREE.Vector3();
+    xrHandWorldVec = new THREE.Vector3();
+    xrHandLocalVec = new THREE.Vector3();
 
     var ambient = new THREE.AmbientLight(0x8fa3c8, 0.85);
     scene.add(ambient);
@@ -814,6 +865,9 @@
     camera.add(rightHand);
     updateHands(0, false);
 
+    setupXRControllers();
+    createVRMenuMesh();
+
     return true;
   }
 
@@ -893,15 +947,21 @@
     if (localSeat > 0) {
       var seat = Rules.seatById(localSeat);
       if (seat) {
-        camera.position.set(seat.x, seat.eyeY, seat.z - 0.08);
         yaw = 0;
         pitch = 0;
         roll = 0;
+        if (xrPresenting && xrRig) {
+          xrRig.position.set(seat.x, 0, seat.z - 0.08);
+          xrRig.rotation.y = 0;
+          xrRig.updateMatrixWorld(true);
+          return;
+        }
+        camera.position.set(seat.x, seat.eyeY, seat.z - 0.08);
       }
-    } else {
+    } else if (!xrPresenting) {
       camera.position.y = 1.68;
     }
-    syncCameraRotation();
+    if (!xrPresenting) syncCameraRotation();
   }
 
   function syncCameraRotation() {
@@ -934,7 +994,13 @@
     if (!camera) return;
     var previous = localSeat > 0 ? Rules.seatById(localSeat) : null;
     localSeat = 0;
-    if (previous) {
+    if (xrPresenting && xrRig) {
+      if (previous) {
+        var xrPos = seatStandPosition(previous);
+        xrRig.position.set(xrPos.x, 0, xrPos.z);
+        xrRig.updateMatrixWorld(true);
+      }
+    } else if (previous) {
       var pos = seatStandPosition(previous);
       camera.position.set(pos.x, pos.y, pos.z);
     } else {
@@ -1099,16 +1165,45 @@
       forwardAmount /= len;
       strafeAmount /= len;
     }
+    var bounds = Rules.WALK_BOUNDS || { minX: -11.5, maxX: 11.5, minZ: -4.5, maxZ: 14.5 };
+    if (xrPresenting && xrRig && window.THREE) {
+      // Movement in VR follows head look direction while the rig carries the body.
+      var forwardX;
+      var forwardZ;
+      try {
+        camera.updateMatrixWorld(true);
+        camera.getWorldDirection(xrMoveDir);
+        xrMoveDir.y = 0;
+        if (xrMoveDir.lengthSq() < 1e-6) {
+          forwardX = -Math.sin(yaw);
+          forwardZ = -Math.cos(yaw);
+        } else {
+          xrMoveDir.normalize();
+          forwardX = xrMoveDir.x;
+          forwardZ = xrMoveDir.z;
+        }
+      } catch (err) {
+        forwardX = -Math.sin(yaw);
+        forwardZ = -Math.cos(yaw);
+      }
+      var rightX = -forwardZ;
+      var rightZ = forwardX;
+      var xrDx = (forwardX * forwardAmount + rightX * strafeAmount) * MOVE_SPEED * dt;
+      var xrDz = (forwardZ * forwardAmount + rightZ * strafeAmount) * MOVE_SPEED * dt;
+      xrRig.position.x = clamp(xrRig.position.x + xrDx, bounds.minX, bounds.maxX);
+      xrRig.position.z = clamp(xrRig.position.z + xrDz, bounds.minZ, bounds.maxZ);
+      xrRig.position.y = 0;
+      return;
+    }
     var sinYaw = Math.sin(yaw);
     var cosYaw = Math.cos(yaw);
     // Forward at yaw=0 is -Z; right at yaw=0 is +X.
-    var forwardX = -sinYaw;
-    var forwardZ = -cosYaw;
-    var rightX = cosYaw;
-    var rightZ = -sinYaw;
-    var dx = (forwardX * forwardAmount + rightX * strafeAmount) * MOVE_SPEED * dt;
-    var dz = (forwardZ * forwardAmount + rightZ * strafeAmount) * MOVE_SPEED * dt;
-    var bounds = Rules.WALK_BOUNDS || { minX: -11.5, maxX: 11.5, minZ: -4.5, maxZ: 14.5 };
+    var fX = -sinYaw;
+    var fZ = -cosYaw;
+    var rX = cosYaw;
+    var rZ = -sinYaw;
+    var dx = (fX * forwardAmount + rX * strafeAmount) * MOVE_SPEED * dt;
+    var dz = (fZ * forwardAmount + rZ * strafeAmount) * MOVE_SPEED * dt;
     camera.position.x = clamp(camera.position.x + dx, bounds.minX, bounds.maxX);
     camera.position.z = clamp(camera.position.z + dz, bounds.minZ, bounds.maxZ);
     camera.position.y = 1.68;
@@ -1137,7 +1232,29 @@
     if (mouseDrag && mouseDrag.moved > 2) anyInput = true;
     if (touchLook && touchLook.moved > 2) anyInput = true;
 
-    if (activeGamepad) {
+    if (xrPresenting) {
+      var xrLeftRec = getXRHand('left');
+      var xrRightRec = getXRHand('right');
+      if (xrLeftRec) {
+        var xrLeftStick = Prefs.applyDeadzone(xrLeftRec.stickX, xrLeftRec.stickY, localPrefs.moveDeadzone);
+        if (xrLeftStick.active) {
+          strafe += xrLeftStick.x;
+          forward += -xrLeftStick.y;
+          anyInput = true;
+        }
+      }
+      if (xrRightRec) {
+        var xrRightStick = Prefs.applyDeadzone(xrRightRec.stickX, xrRightRec.stickY, localPrefs.lookDeadzone);
+        if (xrRightStick.active) {
+          anyInput = true;
+          if (!modalOpen() && !isScaredActive() && xrRig) {
+            // Right stick turns the VR rig left/right; head look stays native.
+            yaw -= xrRightStick.x * GAMEPAD_LOOK_YAW * dt;
+            xrRig.rotation.y = yaw;
+          }
+        }
+      }
+    } else if (activeGamepad) {
       var axes = activeGamepad.axes || [];
       var left = Prefs.applyDeadzone(finiteNumber(axes[0], 0), finiteNumber(axes[1], 0), localPrefs.moveDeadzone);
       var right = Prefs.applyDeadzone(finiteNumber(axes[2], 0), finiteNumber(axes[3], 0), localPrefs.lookDeadzone);
@@ -1194,14 +1311,11 @@
     return !!button;
   }
 
-  function clickRaycastAtNdc(ndcX, ndcY) {
-    if (!active || modalOpen() || isScaredActive() || !camera || !raycaster) return false;
-    camera.updateMatrixWorld();
-    ndcVector.set(ndcX, ndcY);
-    raycaster.setFromCamera(ndcVector, camera);
+  function clickRaycastWithRaycaster(activeRaycaster) {
+    if (!active || modalOpen() || isScaredActive() || !camera || !activeRaycaster) return false;
     var targets = pickables.slice();
     if (groundMesh) targets.push(groundMesh);
-    var hits = raycaster.intersectObjects(targets, true);
+    var hits = activeRaycaster.intersectObjects(targets, true);
     for (var i = 0; i < hits.length; i++) {
       var obj = hits[i].object;
       var data = obj && obj.userData;
@@ -1223,12 +1337,20 @@
         return true;
       }
       if (data.type === 'ground') {
-        // Seats are left only through the explicit Stand up button, never by an
+        // Seats are left only through the explicit Stand Up action, never by an
         // accidental click/tap/A-press on the floor.
         return false;
       }
     }
     return false;
+  }
+
+  function clickRaycastAtNdc(ndcX, ndcY) {
+    if (!active || modalOpen() || isScaredActive() || !camera || !raycaster) return false;
+    camera.updateMatrixWorld();
+    ndcVector.set(ndcX, ndcY);
+    raycaster.setFromCamera(ndcVector, camera);
+    return clickRaycastWithRaycaster(raycaster);
   }
 
   function clickAtClientPoint(clientX, clientY) {
@@ -1241,7 +1363,7 @@
   }
 
   function pollGamepad() {
-    var pad = active ? readGamepad() : null;
+    var pad = active && !xrPresenting ? readGamepad() : null;
     if (!pad) {
       activeGamepad = null;
       gamepadId = null;
@@ -1342,16 +1464,6 @@
     return remoteAvatarGeo;
   }
 
-  function getRemoteBackfaceMaterial() {
-    if (!remoteBackfaceMaterial) {
-      remoteBackfaceMaterial = new THREE.MeshBasicMaterial({
-        color: 0x747b86,
-        side: THREE.BackSide
-      });
-    }
-    return remoteBackfaceMaterial;
-  }
-
   function drawRemoteAvatar(actor, avatar, hideFlatHands) {
     var safe = AvatarApi && AvatarApi.sanitize ? AvatarApi.sanitize(avatar || {}) : (avatar || {});
     var hidden = !!hideFlatHands;
@@ -1375,6 +1487,29 @@
     actor.avatarName = safe;
     var skin = typeof safe.skin === 'string' && /^#[0-9a-fA-F]{6}$/.test(safe.skin) ? safe.skin : '#e0ac69';
     actor.handMat.color.set(skin);
+
+    // Backface silhouette uses the exact same alpha outline as the front image,
+    // recolored solid gray (no square background around the character).
+    if (actor.backfaceCanvas && actor.backfaceTexture) {
+      var bctx = actor.backfaceCanvas.getContext('2d');
+      if (bctx) {
+        var bw = actor.backfaceCanvas.width;
+        var bh = actor.backfaceCanvas.height;
+        bctx.clearRect(0, 0, bw, bh);
+        try { bctx.drawImage(actor.avatarCanvas, 0, 0); } catch (errCopy) { /* ignore */ }
+        bctx.globalCompositeOperation = 'source-in';
+        bctx.fillStyle = '#747b86';
+        bctx.fillRect(0, 0, bw, bh);
+        bctx.globalCompositeOperation = 'source-over';
+        actor.backfaceTexture.needsUpdate = true;
+        try {
+          var cornerAlpha = bctx.getImageData(0, 0, 1, 1).data[3];
+          var centerAlpha = bctx.getImageData(Math.floor(bw / 2), Math.floor(bh / 2), 1, 1).data[3];
+          actor.backfaceTransparentCorner = cornerAlpha === 0;
+          actor.backfaceCenterOpaque = centerAlpha > 0;
+        } catch (errPixels) { /* ignore */ }
+      }
+    }
   }
 
   function createRemoteActor(id) {
@@ -1382,8 +1517,9 @@
     var group = new THREE.Group();
     group.userData = { type: 'remote-actor', id: id };
 
-    // Yaw-facing avatar quad: front shows the avatar image; stacked gray backface
-    // quads give a solid "back of player" view and a thin border when edge-on.
+    // Yaw-facing avatar quad: front shows the avatar image; stacked gray silhouette
+    // backface quads (same alpha outline as the front) give a solid "back of
+    // player" view and a thin border when edge-on.
     var bodyGroup = new THREE.Group();
     group.add(bodyGroup);
     var avatarGeo = getRemoteAvatarGeo();
@@ -1403,7 +1539,18 @@
     avatarMesh.renderOrder = 10;
     bodyGroup.add(avatarMesh);
 
-    var backfaceMaterial = getRemoteBackfaceMaterial();
+    var backfaceCanvas = document.createElement('canvas');
+    backfaceCanvas.width = 128;
+    backfaceCanvas.height = 160;
+    var backfaceTexture = new THREE.CanvasTexture(backfaceCanvas);
+    backfaceTexture.minFilter = THREE.LinearFilter;
+    backfaceTexture.magFilter = THREE.LinearFilter;
+    var backfaceMaterial = new THREE.MeshBasicMaterial({
+      map: backfaceTexture,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.BackSide
+    });
     var backfaceOffsets = [-0.045, -0.0225, 0, 0.0225, 0.045];
     var backfaces = [];
     for (var b = 0; b < backfaceOffsets.length; b++) {
@@ -1466,6 +1613,11 @@
       avatarCanvas: avatarCanvas,
       avatarTexture: avatarTexture,
       avatarMesh: avatarMesh,
+      backfaceCanvas: backfaceCanvas,
+      backfaceTexture: backfaceTexture,
+      backfaceMaterial: backfaceMaterial,
+      backfaceTransparentCorner: false,
+      backfaceCenterOpaque: false,
       backfaces: backfaces,
       avatarKey: null,
       avatarFlatHandsHidden: false,
@@ -1514,9 +1666,11 @@
     if (actor.group && actor.group.parent) actor.group.parent.remove(actor.group);
     try {
       if (actor.avatarMesh && actor.avatarMesh.material) actor.avatarMesh.material.dispose();
+      if (actor.backfaceMaterial) actor.backfaceMaterial.dispose();
       if (actor.glowSprite && actor.glowSprite.material) actor.glowSprite.material.dispose();
       if (actor.labelSprite && actor.labelSprite.material) actor.labelSprite.material.dispose();
       if (actor.avatarTexture) actor.avatarTexture.dispose();
+      if (actor.backfaceTexture) actor.backfaceTexture.dispose();
       if (actor.labelTexture) actor.labelTexture.dispose();
       if (actor.handMat) actor.handMat.dispose();
     } catch (err) { /* ignore dispose failure */ }
@@ -1669,23 +1823,739 @@
     }
   }
 
+  function getControllerHandLocal(rec) {
+    if (!rec || !rec.connected || !rec.controller || !camera || !xrHandWorldVec || !xrHandLocalVec) {
+      return null;
+    }
+    try {
+      xrRig.updateMatrixWorld(true);
+      rec.controller.updateMatrixWorld(true);
+      rec.controller.getWorldPosition(xrHandWorldVec);
+      camera.updateMatrixWorld(true);
+      xrHandLocalVec.copy(xrHandWorldVec);
+      camera.worldToLocal(xrHandLocalVec);
+      return { x: xrHandLocalVec.x, y: xrHandLocalVec.y };
+    } catch (err) {
+      return null;
+    }
+  }
+
   function getPose() {
     if (!active || !camera) return null;
+    var poseX = camera.position.x;
+    var poseZ = camera.position.z;
+    var poseYaw = yaw;
+    var posePitch = pitch;
+    var handLx = leftHand ? leftHand.position.x : -0.3;
+    var handLy = leftHand ? leftHand.position.y : -0.26;
+    var handRx = rightHand ? rightHand.position.x : 0.3;
+    var handRy = rightHand ? rightHand.position.y : -0.26;
+    var xrControllersConnected = false;
+    if (xrPresenting && window.THREE) {
+      try {
+        xrRig.updateMatrixWorld(true);
+        camera.updateMatrixWorld(true);
+        var wp = new THREE.Vector3();
+        var wd = new THREE.Vector3();
+        camera.getWorldPosition(wp);
+        camera.getWorldDirection(wd);
+        poseX = wp.x;
+        poseZ = wp.z;
+        poseYaw = Math.atan2(-wd.x, -wd.z);
+        posePitch = Math.asin(clamp(wd.y, -1, 1));
+      } catch (err) { /* keep fallback */ }
+      var leftRec = getXRHand('left');
+      var rightRec = getXRHand('right');
+      if (leftRec) {
+        var lp = getControllerHandLocal(leftRec);
+        if (lp) { handLx = lp.x; handLy = lp.y; }
+        xrControllersConnected = true;
+      }
+      if (rightRec) {
+        var rp = getControllerHandLocal(rightRec);
+        if (rp) { handRx = rp.x; handRy = rp.y; }
+        xrControllersConnected = true;
+      }
+    }
     return {
       slot: 0,
-      x: camera.position.x,
-      z: camera.position.z,
-      yaw: yaw,
-      pitch: pitch,
-      handLx: leftHand ? leftHand.position.x : -0.3,
-      handLy: leftHand ? leftHand.position.y : -0.26,
-      handRx: rightHand ? rightHand.position.x : 0.3,
-      handRy: rightHand ? rightHand.position.y : -0.26,
-      hands: !!emote,
+      x: poseX,
+      z: poseZ,
+      yaw: poseYaw,
+      pitch: posePitch,
+      handLx: handLx,
+      handLy: handLy,
+      handRx: handRx,
+      handRy: handRy,
+      hands: !!emote || xrControllersConnected,
       emoteId: emote && emote.def ? emote.def.id : 0,
       emote: emote && emote.def ? emote.def.key : null,
       seat: localSeat
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase C: WebXR session, controllers, and in-VR laser-pointer menu
+  // ---------------------------------------------------------------------------
+
+  function supportsWebXR() {
+    return !!(typeof navigator !== 'undefined' && navigator.xr &&
+      typeof navigator.xr.requestSession === 'function');
+  }
+
+  function updateXRButton() {
+    if (!xrEnterBtn) return;
+    // Desktop users can always opt in to try PC VR; if WebXR is unavailable or
+    // the session request fails we remain in the regular immersive view.
+    var show = active && !isMobileLayout && deviceForm !== 'phone' &&
+      !xrForcedFlat && !stereoActive && !xrPresenting;
+    xrEnterBtn.hidden = !show;
+    var label = deviceCanVR
+      ? (copy.enterVR || 'Enter VR')
+      : (copy.tryPCVR || 'Try PC VR');
+    xrEnterBtn.textContent = label;
+    xrEnterBtn.setAttribute('aria-label', label);
+  }
+
+  function ensureXRHandGeo() {
+    if (!xrHandGeo) xrHandGeo = new THREE.BoxGeometry(0.06, 0.06, 0.06);
+    return xrHandGeo;
+  }
+
+  function findXRController(controller) {
+    for (var i = 0; i < xrControllers.length; i++) {
+      if (xrControllers[i].controller === controller) return xrControllers[i];
+    }
+    return null;
+  }
+
+  function getXRHand(hand) {
+    for (var i = 0; i < xrControllers.length; i++) {
+      var rec = xrControllers[i];
+      if (rec.connected && rec.handedness === hand) return rec;
+    }
+    return null;
+  }
+
+  function setupXRControllers() {
+    if (!renderer || !renderer.xr || !xrRig || xrControllers.length) return;
+    xrHandGeo = ensureXRHandGeo();
+    for (var i = 0; i < 2; i++) {
+      var controller = renderer.xr.getController(i);
+      var rec = {
+        index: i,
+        controller: controller,
+        cube: null,
+        laser: null,
+        connected: false,
+        inputSource: null,
+        gamepad: null,
+        handedness: null,
+        prevButtons: {},
+        stickX: 0,
+        stickY: 0
+      };
+      var cube = new THREE.Mesh(xrHandGeo, handMaterial);
+      cube.visible = false;
+      cube.renderOrder = 16;
+      controller.add(cube);
+      rec.cube = cube;
+
+      var lineGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(0, 0, -1)
+      ]);
+      var lineMat = new THREE.LineBasicMaterial({ color: 0x7cc4ff, transparent: true, opacity: 0.85 });
+      var laser = new THREE.Line(lineGeo, lineMat);
+      laser.scale.z = 5;
+      laser.visible = false;
+      laser.frustumCulled = false;
+      controller.add(laser);
+      rec.laser = laser;
+
+      controller.addEventListener('connected', onXRControllerConnected);
+      controller.addEventListener('disconnected', onXRControllerDisconnected);
+      controller.addEventListener('selectstart', onXRControllerSelectStart);
+      controller.addEventListener('selectend', onXRControllerSelectEnd);
+      xrRig.add(controller);
+      xrControllers.push(rec);
+    }
+  }
+
+  function updateXRHandVisibility() {
+    if (!xrPresenting) {
+      if (leftHand) leftHand.visible = true;
+      if (rightHand) rightHand.visible = true;
+      for (var i = 0; i < xrControllers.length; i++) {
+        if (xrControllers[i].cube) xrControllers[i].cube.visible = false;
+        if (xrControllers[i].laser) xrControllers[i].laser.visible = false;
+      }
+      if (vrPointerDot) vrPointerDot.visible = false;
+      return;
+    }
+    var leftRec = getXRHand('left');
+    var rightRec = getXRHand('right');
+    if (leftHand) leftHand.visible = !leftRec;
+    if (rightHand) rightHand.visible = !rightRec;
+    for (var j = 0; j < xrControllers.length; j++) {
+      var rec = xrControllers[j];
+      rec.cube.visible = !!(rec.connected && xrPresenting);
+      rec.laser.visible = !!(rec.connected && xrPresenting && rec.handedness === 'right');
+    }
+  }
+
+  function onXRControllerConnected(event) {
+    var rec = findXRController(event && event.target);
+    if (!rec) return;
+    var source = event && event.data ? event.data : null;
+    rec.connected = true;
+    rec.inputSource = source;
+    rec.gamepad = source && source.gamepad ? source.gamepad : null;
+    var handed = source && (source.handedness === 'left' || source.handedness === 'right')
+      ? source.handedness
+      : (rec.index === 0 ? 'left' : 'right');
+    // If another controller already claimed the same hand because handedness
+    // was omitted, fall back to the opposite mapping for this index.
+    var other = getXRHand(handed);
+    if (other && other !== rec) handed = handed === 'left' ? 'right' : 'left';
+    rec.handedness = handed;
+    rec.prevButtons = {};
+    rec.stickX = 0;
+    rec.stickY = 0;
+    updateXRHandVisibility();
+    markActivity();
+  }
+
+  function onXRControllerDisconnected(event) {
+    var rec = findXRController(event && event.target);
+    if (!rec) return;
+    rec.connected = false;
+    rec.inputSource = null;
+    rec.gamepad = null;
+    rec.handedness = null;
+    rec.prevButtons = {};
+    rec.stickX = 0;
+    rec.stickY = 0;
+    updateXRHandVisibility();
+  }
+
+  function onXRControllerSelectStart(event) {
+    var rec = findXRController(event && event.target);
+    if (!rec || !xrPresenting) return;
+    if (rec.handedness !== 'right') return;
+    markActivity();
+    handleXRSelect(rec);
+  }
+
+  function onXRControllerSelectEnd() {
+    /* keep hover state; controller hover updates each XR frame */
+  }
+
+  function createVRMenuMesh() {
+    if (!camera || !window.THREE) return;
+    vrMenuCanvas = document.createElement('canvas');
+    vrMenuCanvas.width = 1024;
+    vrMenuCanvas.height = 640;
+    vrMenuContext = vrMenuCanvas.getContext('2d');
+    vrMenuTexture = new THREE.CanvasTexture(vrMenuCanvas);
+    vrMenuTexture.minFilter = THREE.LinearFilter;
+    vrMenuTexture.magFilter = THREE.LinearFilter;
+    var material = new THREE.MeshBasicMaterial({
+      map: vrMenuTexture,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false
+    });
+    vrMenuMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.28, 0.8), material);
+    vrMenuMesh.position.set(0, -0.05, -1.55);
+    vrMenuMesh.visible = false;
+    vrMenuMesh.renderOrder = 50;
+    vrMenuMesh.frustumCulled = false;
+    camera.add(vrMenuMesh);
+
+    vrPointerDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.012, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, depthWrite: false })
+    );
+    vrPointerDot.renderOrder = 60;
+    vrPointerDot.visible = false;
+    scene.add(vrPointerDot);
+    drawVRMenu();
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    var radius = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + w - radius, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+    ctx.lineTo(x + w, y + h - radius);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+    ctx.lineTo(x + radius, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+    ctx.lineTo(x, y + radius);
+    ctx.quadraticCurveTo(x, y, x + radius, y);
+    ctx.closePath();
+  }
+
+  function wrapCanvasText(ctx, text, maxWidth) {
+    var words = String(text || '').split(/\s+/);
+    var lines = [];
+    var current = '';
+    for (var i = 0; i < words.length; i++) {
+      if (!words[i]) continue;
+      var candidate = current ? current + ' ' + words[i] : words[i];
+      if (ctx.measureText(candidate).width > maxWidth && current) {
+        lines.push(current);
+        current = words[i];
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) lines.push(current);
+    return lines;
+  }
+
+  function buildVRMenuButtons() {
+    if (vrConfirmActive) {
+      return [
+        { action: 'confirm-yes', label: copy.confirmYes || 'YES', rect: { x: 150, y: 432, w: 310, h: 130 } },
+        { action: 'confirm-no', label: copy.confirmNo || 'NO', rect: { x: 564, y: 432, w: 310, h: 130 } }
+      ];
+    }
+    var info = vrPanelInfo || {};
+    var list = [];
+    list.push({ action: 'mic', label: info.micText || copy.micOff });
+    if (role === 'host') {
+      list.push({ action: 'privacy', label: info.privacyText || copy.privacyOff });
+      list.push({ action: 'quality', label: info.qualityText || copy.quality480 });
+      if (info.showSwitchCamera) {
+        list.push({ action: 'switch-camera', label: info.switchCameraText || copy.switchCamera });
+      }
+      list.push({ action: 'stop-sharing', label: info.stopSharingText || copy.stopSharing });
+    }
+    list.push({ action: 'leave', label: info.leaveText || copy.leave });
+    if (localSeat > 0) list.push({ action: 'stand', label: copy.stand || 'Stand up' });
+    if (!vrOnly) list.push({ action: 'exit-flat', label: info.exitFlatText || copy.exitFlat });
+    if (xrPresenting) list.push({ action: 'exit-xr', label: 'Exit VR' });
+    list.push({ action: 'close', label: 'Close' });
+
+    var cols = 2;
+    var rows = Math.ceil(list.length / cols);
+    var marginX = 64;
+    var top = 126;
+    var gapX = 24;
+    var gapY = 14;
+    var bottom = 26;
+    var bw = (1024 - marginX * 2 - gapX * (cols - 1)) / cols;
+    var bh = Math.min(92, (640 - top - bottom - gapY * (rows - 1)) / rows);
+    if (bh < 48) bh = 48;
+    for (var i = 0; i < list.length; i++) {
+      var col = i % cols;
+      var row = Math.floor(i / cols);
+      list[i].rect = {
+        x: marginX + col * (bw + gapX),
+        y: top + row * (bh + gapY),
+        w: bw,
+        h: bh
+      };
+    }
+    return list;
+  }
+
+  function drawVRMenu() {
+    if (!vrMenuContext || !vrMenuCanvas) return;
+    var ctx = vrMenuContext;
+    var W = vrMenuCanvas.width;
+    var H = vrMenuCanvas.height;
+    vrMenuButtons = buildVRMenuButtons();
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(12,18,28,0.97)';
+    roundRectPath(ctx, 8, 8, W - 16, H - 16, 28);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(124,196,255,0.45)';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#f4f6f8';
+    ctx.font = 'bold 50px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(vrConfirmActive ? 'Confirm' : (copy.options || 'Options'), W / 2, 58);
+
+    if (vrConfirmActive) {
+      ctx.fillStyle = '#d7e2ee';
+      ctx.font = 'bold 34px system-ui, -apple-system, "Segoe UI", sans-serif';
+      var lines = wrapCanvasText(ctx, vrConfirmText, W - 180);
+      var startY = 260 - (lines.length - 1) * 22;
+      for (var li = 0; li < lines.length; li++) {
+        ctx.fillText(lines[li], W / 2, startY + li * 44);
+      }
+    } else {
+      ctx.fillStyle = '#aab4c0';
+      ctx.font = '24px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText('Point with right controller · pull trigger to select', W / 2, 96);
+    }
+
+    for (var i = 0; i < vrMenuButtons.length; i++) {
+      var btn = vrMenuButtons[i];
+      var r = btn.rect;
+      var hovered = vrMenuHover === btn.action;
+      ctx.fillStyle = hovered ? '#7cc4ff' : '#1b2634';
+      roundRectPath(ctx, r.x, r.y, r.w, r.h, 16);
+      ctx.fill();
+      ctx.strokeStyle = hovered ? '#ffffff' : '#36475e';
+      ctx.lineWidth = hovered ? 4 : 2;
+      ctx.stroke();
+      ctx.fillStyle = hovered ? '#07121c' : '#f4f6f8';
+      ctx.font = 'bold 28px system-ui, -apple-system, "Segoe UI", sans-serif';
+      var isConfirm = btn.action === 'confirm-yes' || btn.action === 'confirm-no';
+      if (isConfirm) ctx.font = 'bold 44px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText(btn.label, r.x + r.w / 2, r.y + r.h / 2, r.w - 26);
+    }
+    if (vrMenuTexture) vrMenuTexture.needsUpdate = true;
+  }
+
+  function setVRMenuOpen(open) {
+    vrMenuOpen = !!(open && xrPresenting);
+    vrMenuHover = null;
+    if (vrMenuMesh) vrMenuMesh.visible = !!(xrPresenting && vrMenuOpen);
+    if (vrPointerDot && !vrMenuOpen) vrPointerDot.visible = false;
+    if (vrMenuOpen) drawVRMenu();
+    markActivity();
+  }
+
+  function toggleVRMenu() {
+    if (!xrPresenting) return;
+    if (vrConfirmActive) return;
+    setVRMenuOpen(!vrMenuOpen);
+  }
+
+  function showVRConfirm(text) {
+    if (!xrPresenting) return;
+    vrConfirmActive = true;
+    vrConfirmText = text || '';
+    vrMenuOpen = true;
+    vrMenuHover = null;
+    if (vrMenuMesh) vrMenuMesh.visible = true;
+    drawVRMenu();
+  }
+
+  function clearVRConfirm() {
+    if (!vrConfirmActive) return;
+    vrConfirmActive = false;
+    vrConfirmText = '';
+    vrMenuHover = null;
+    if (vrMenuOpen) drawVRMenu();
+  }
+
+  function findVRMenuButtonAt(px, py) {
+    for (var i = 0; i < vrMenuButtons.length; i++) {
+      var r = vrMenuButtons[i].rect;
+      if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) return vrMenuButtons[i];
+    }
+    return null;
+  }
+
+  function refreshXRCamera() {
+    if (!xrPresenting || !xrRig || !camera || !renderer || !renderer.xr) return;
+    xrRig.updateMatrixWorld(true);
+    if (typeof renderer.xr.getCamera === 'function') {
+      try { renderer.xr.getCamera(camera); } catch (err) { /* ignore */ }
+    }
+    camera.updateMatrixWorld(true);
+  }
+
+  function getXRControllerRay(rec) {
+    if (!rec || !rec.controller || !xrRig) return false;
+    xrRig.updateMatrixWorld(true);
+    rec.controller.updateMatrixWorld(true);
+    xrRayOrigin.setFromMatrixPosition(rec.controller.matrixWorld);
+    xrRayDir.set(0, 0, -1).transformDirection(rec.controller.matrixWorld).normalize();
+    return true;
+  }
+
+  function intersectVRMenuWithController(rec) {
+    if (!vrMenuMesh || !vrMenuOpen || !vrMenuCanvas) return null;
+    camera.updateMatrixWorld(true);
+    vrMenuMesh.updateMatrixWorld(true);
+    if (!getXRControllerRay(rec)) return null;
+    xrRaycaster.set(xrRayOrigin, xrRayDir);
+    var hits = xrRaycaster.intersectObject(vrMenuMesh, false);
+    if (!hits.length) return null;
+    var hit = hits[0];
+    if (!hit.uv) return null;
+    var px = hit.uv.x * vrMenuCanvas.width;
+    var py = (1 - hit.uv.y) * vrMenuCanvas.height;
+    var button = findVRMenuButtonAt(px, py);
+    return {
+      point: hit.point.clone(),
+      distance: hit.distance,
+      button: button,
+      px: px,
+      py: py
+    };
+  }
+
+  function triggerVRMenuAction(action) {
+    if (!action) return;
+    markActivity();
+    if (action === 'confirm-yes') {
+      if (vrConfirmActive) fireCallback('onVRConfirm', true);
+      return;
+    }
+    if (action === 'confirm-no') {
+      if (vrConfirmActive) fireCallback('onVRConfirm', false);
+      return;
+    }
+    if (vrConfirmActive) return;
+    if (action === 'close') {
+      setVRMenuOpen(false);
+      return;
+    }
+    if (action === 'exit-xr') {
+      endXRSession();
+      return;
+    }
+    if (action === 'exit-flat') {
+      fireCallback('onExitRequest');
+      return;
+    }
+    if (action === 'stand') {
+      standUp();
+      setVRMenuOpen(false);
+      return;
+    }
+    fireCallback('onAction', action);
+  }
+
+  function handleXRSelect(rec) {
+    if (!xrPresenting) return;
+    if (vrMenuOpen) {
+      var menuHit = intersectVRMenuWithController(rec);
+      if (menuHit && menuHit.button) triggerVRMenuAction(menuHit.button.action);
+      return;
+    }
+    if (getXRControllerRay(rec)) {
+      xrRaycaster.set(xrRayOrigin, xrRayDir);
+      clickRaycastWithRaycaster(xrRaycaster);
+    }
+  }
+
+  function readXRStick(axes) {
+    if (!axes || !axes.length) return { x: 0, y: 0 };
+    if (axes.length >= 4) {
+      var x2 = finiteNumber(axes[2], 0);
+      var y2 = finiteNumber(axes[3], 0);
+      if (x2 !== 0 || y2 !== 0) return { x: x2, y: y2 };
+      return { x: finiteNumber(axes[0], 0), y: finiteNumber(axes[1], 0) };
+    }
+    return { x: finiteNumber(axes[0], 0), y: finiteNumber(axes[1], 0) };
+  }
+
+  function xrButtonPressed(button) {
+    if (!button) return false;
+    if (typeof button === 'object') return !!(button.pressed || button.value > 0.5);
+    return !!button;
+  }
+
+  function pollXRControllers() {
+    if (!xrPresenting) return;
+    for (var i = 0; i < xrControllers.length; i++) {
+      var rec = xrControllers[i];
+      if (!rec.connected) {
+        rec.stickX = 0;
+        rec.stickY = 0;
+        continue;
+      }
+      var gp = (rec.inputSource && rec.inputSource.gamepad) || rec.gamepad;
+      if (gp) rec.gamepad = gp;
+      var axes = gp && gp.axes ? gp.axes : [];
+      var stick = readXRStick(axes);
+      rec.stickX = stick.x;
+      rec.stickY = stick.y;
+      var buttons = gp && gp.buttons ? gp.buttons : [];
+      var prev = {};
+      for (var b = 0; b < buttons.length; b++) {
+        var isDown = xrButtonPressed(buttons[b]);
+        prev[b] = isDown;
+        if (b === 5 && rec.handedness === 'left' && isDown && !rec.prevButtons[b]) {
+          toggleVRMenu();
+        }
+      }
+      rec.prevButtons = prev;
+    }
+  }
+
+  function updateXRMenuAndLaser() {
+    if (!xrPresenting) {
+      if (vrPointerDot) vrPointerDot.visible = false;
+      for (var z = 0; z < xrControllers.length; z++) {
+        if (xrControllers[z].laser) xrControllers[z].laser.visible = false;
+      }
+      return;
+    }
+    var right = getXRHand('right');
+    var hit = null;
+    if (right && right.connected) {
+      if (vrMenuOpen && vrMenuMesh) hit = intersectVRMenuWithController(right);
+      var action = hit && hit.button ? hit.button.action : null;
+      if (action !== vrMenuHover) {
+        vrMenuHover = action;
+        if (vrMenuOpen) drawVRMenu();
+      }
+      if (vrPointerDot) {
+        vrPointerDot.visible = !!(hit && vrMenuOpen);
+        if (hit) vrPointerDot.position.copy(hit.point);
+      }
+    } else {
+      if (vrMenuHover) {
+        vrMenuHover = null;
+        if (vrMenuOpen) drawVRMenu();
+      }
+      if (vrPointerDot) vrPointerDot.visible = false;
+    }
+    for (var i = 0; i < xrControllers.length; i++) {
+      var rec = xrControllers[i];
+      var show = !!(xrPresenting && rec.connected && rec.handedness === 'right');
+      rec.laser.visible = show;
+      if (show) {
+        var dist = 4.5;
+        if (rec === right && hit && hit.distance) dist = Math.max(0.15, hit.distance);
+        rec.laser.scale.z = dist;
+        rec.laser.material.color.setHex(vrMenuHover ? 0xffd166 : 0x7cc4ff);
+      }
+    }
+  }
+
+  function startXRSession() {
+    if (!active) return;
+    if (isMobileLayout || deviceForm === 'phone') {
+      flashStatus(copy.xrUnavailable || 'WebXR is not available here', 1600);
+      return;
+    }
+    if (xrPresenting || xrSession) return;
+    if (!supportsWebXR() || !renderer || !xrRig) {
+      flashStatus(copy.xrTryFailed || 'Could not start VR. Staying in immersive mode.', 2200);
+      return;
+    }
+    disableStereoGyro();
+    markActivity();
+    var sessionRequest;
+    try {
+      sessionRequest = navigator.xr.requestSession('immersive-vr', {
+        optionalFeatures: ['local-floor', 'bounded-floor']
+      });
+    } catch (err) {
+      flashStatus(copy.xrTryFailed || 'Could not start VR. Staying in immersive mode.', 2200);
+      return;
+    }
+    Promise.resolve(sessionRequest).then(function (session) {
+      if (!active || !renderer || !xrRig || xrSession) {
+        try { session.end(); } catch (e0) { /* ignore */ }
+        return null;
+      }
+      xrSession = session;
+      setupXRControllers();
+      xrRig.position.set(camera.position.x, 0, camera.position.z);
+      xrRig.rotation.set(0, yaw, 0);
+      xrRig.updateMatrixWorld(true);
+      var setPromise;
+      try {
+        renderer.xr.enabled = true;
+        renderer.xr.setReferenceSpaceType('local-floor');
+        setPromise = renderer.xr.setSession(session);
+      } catch (err2) {
+        try { session.end(); } catch (e2) { /* ignore */ }
+        xrSession = null;
+        throw err2;
+      }
+      try { session.addEventListener('end', handleXRSessionEnded); } catch (e3) { /* ignore */ }
+      return Promise.resolve(setPromise).then(function () {
+        if (!active || xrSession !== session) {
+          try { session.end(); } catch (e4) { /* ignore */ }
+          return null;
+        }
+        xrPresenting = true;
+        updateXRButton();
+        updateXRHandVisibility();
+        setVRMenuOpen(false);
+        markActivity();
+        return null;
+      });
+    }).catch(function () {
+      if (xrSession) {
+        try { xrSession.end(); } catch (e5) { /* ignore */ }
+      }
+      xrSession = null;
+      xrPresenting = false;
+      updateXRButton();
+      updateXRHandVisibility();
+      flashStatus(copy.xrTryFailed || 'Could not start VR. Staying in immersive mode.', 2200);
+    });
+  }
+
+  function endXRSession() {
+    var session = xrSession;
+    if (!session && renderer && renderer.xr && typeof renderer.xr.getSession === 'function') {
+      try { session = renderer.xr.getSession(); } catch (e0) { session = null; }
+    }
+    if (!session) return;
+    try {
+      var result = session.end();
+      if (result && typeof result.catch === 'function') result.catch(function () { /* ignore */ });
+    } catch (err) { /* ignore */ }
+  }
+
+  function handleXRSessionEnded() {
+    if (!xrPresenting && !xrSession) return;
+    if (xrPresenting && xrRig && camera && window.THREE) {
+      try {
+        xrRig.updateMatrixWorld(true);
+        camera.updateMatrixWorld(true);
+        var dir = new THREE.Vector3();
+        camera.getWorldDirection(dir);
+        var headYaw = Math.atan2(-dir.x, -dir.z);
+        var headPitch = Math.asin(clamp(dir.y, -1, 1));
+        var rigX = xrRig.position.x;
+        var rigZ = xrRig.position.z;
+        var seat = localSeat > 0 ? Rules.seatById(localSeat) : null;
+        xrRig.position.set(0, 0, 0);
+        xrRig.rotation.set(0, 0, 0);
+        xrRig.updateMatrixWorld(true);
+        yaw = headYaw;
+        pitch = clamp(headPitch, -PITCH_LIMIT, PITCH_LIMIT);
+        roll = 0;
+        camera.position.set(rigX, seat ? seat.eyeY : 1.68, rigZ);
+        syncCameraRotation();
+        camera.updateMatrixWorld(true);
+      } catch (errRestore) { /* ignore */ }
+    }
+    xrPresenting = false;
+    xrSession = null;
+    vrMenuOpen = false;
+    vrMenuHover = null;
+    vrConfirmActive = false;
+    vrConfirmText = '';
+    vrMenuButtons = [];
+    if (vrMenuMesh) vrMenuMesh.visible = false;
+    if (vrPointerDot) vrPointerDot.visible = false;
+    for (var i = 0; i < xrControllers.length; i++) {
+      var rec = xrControllers[i];
+      rec.connected = false;
+      rec.inputSource = null;
+      rec.gamepad = null;
+      rec.handedness = null;
+      rec.prevButtons = {};
+      rec.stickX = 0;
+      rec.stickY = 0;
+      if (rec.cube) rec.cube.visible = false;
+      if (rec.laser) rec.laser.visible = false;
+    }
+    updateXRButton();
+    updateXRHandVisibility();
+    updateHands(0, false);
+    markActivity();
   }
 
   function updateHudFade() {
@@ -1708,12 +2578,20 @@
 
   function renderFrame(now) {
     if (!active) return;
-    rafId = requestAnimationFrame(renderFrame);
+    if (renderer && renderer.xr && renderer.xr.isPresenting && xrSession) {
+      xrPresenting = true;
+    }
     var dt = lastFrameTime ? Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000)) : 0.016;
     lastFrameTime = now;
 
+    if (xrPresenting) refreshXRCamera();
     pollGamepad();
+    if (xrPresenting) pollXRControllers();
     updateControls(dt);
+    if (xrPresenting) {
+      refreshXRCamera();
+      updateXRMenuAndLaser();
+    }
     updateEmote(dt);
     updateRemoteActors(dt);
     updateHudFade();
@@ -2018,6 +2896,13 @@
         else enableStereoGyro();
       });
     }
+    if (xrEnterBtn) {
+      xrEnterBtn.addEventListener('click', function (event) {
+        event.stopPropagation();
+        markActivity();
+        startXRSession();
+      });
+    }
     if (standHintEl) {
       standHintEl.addEventListener('pointerdown', function (event) {
         event.stopPropagation();
@@ -2106,6 +2991,7 @@
     standBtn = q('immersive-stand');
     standHintEl = q('immersive-stand-hint');
     gyroToggleBtn = q('immersive-gyro-toggle');
+    xrEnterBtn = q('immersive-enter-vr');
     exitBtn = q('immersive-exit');
     reticleEl = q('immersive-reticle');
 
@@ -2144,6 +3030,10 @@
         gyroToggleBtn.textContent = copy.xrMode || 'XR 3DOF';
         gyroToggleBtn.setAttribute('aria-label', copy.xrMode || 'XR 3DOF');
       }
+      if (xrEnterBtn) {
+        xrEnterBtn.textContent = copy.enterVR || 'Enter VR';
+        xrEnterBtn.setAttribute('aria-label', copy.enterVR || 'Enter VR');
+      }
       if (exitBtn) {
         exitBtn.textContent = copy.exitFlat || 'Flat 2D';
         exitBtn.setAttribute('aria-label', copy.exitFlat || 'Flat 2D');
@@ -2170,6 +3060,7 @@
     refreshPrefs();
     updateHands(0, false);
     updateGyroUi();
+    updateXRButton();
   }
 
   function enter(options) {
@@ -2187,6 +3078,15 @@
     active = true;
     isMobileLayout = !!opts.mobile;
     vrOnly = !!opts.vrOnly;
+    deviceCanVR = !!opts.canVR;
+    xrForcedFlat = !!opts.forcedFlat;
+    deviceForm = typeof opts.deviceForm === 'string' && opts.deviceForm
+      ? opts.deviceForm
+      : (opts.mobile ? 'phone' : 'desktop');
+    if (xrRig && !xrPresenting) {
+      xrRig.position.set(0, 0, 0);
+      xrRig.rotation.set(0, 0, 0);
+    }
     setAvatar(opts.avatar || null);
     setVideoElement(opts.videoElement || null);
 
@@ -2194,6 +3094,7 @@
     if (localSeat > 0 && !Rules.seatById(localSeat)) localSeat = 0;
     updateStandUi();
     updateGyroUi();
+    updateXRButton();
     if (stopEmoteBtn) stopEmoteBtn.hidden = true;
     var initialPos = opts.position;
     if (localSeat > 0 && Rules.seatById(localSeat)) {
@@ -2229,19 +3130,23 @@
     lastFrameTime = 0;
     resizeRenderer();
     updateFullscreenLabel();
+    updateXRButton();
+    updateXRHandVisibility();
     setStatusText(opts.initialStatus || (localSeat > 0 ? 'Seated in seat ' + localSeat : 'Standing'));
-    if (rafId) cancelAnimationFrame(rafId);
-    rafId = requestAnimationFrame(renderFrame);
+    if (renderer && typeof renderer.setAnimationLoop === 'function') {
+      renderer.setAnimationLoop(renderFrame);
+    }
     return true;
   }
 
   function exit() {
     if (!active) return;
+    if (xrSession) endXRSession();
+    if (xrPresenting) handleXRSessionEnded();
     active = false;
     disableStereoGyro();
-    if (rafId) {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
+    if (renderer && typeof renderer.setAnimationLoop === 'function') {
+      renderer.setAnimationLoop(null);
     }
     resetInputState();
     setEmoteMenuOpen(false);
@@ -2261,7 +3166,13 @@
     updateStandUi();
     if (standHintEl) standHintEl.hidden = true;
     activeGamepad = null;
-    if (renderer && camera) renderer.render(scene, camera);
+    updateXRButton();
+    updateXRHandVisibility();
+    if (renderer && camera && !xrPresenting) {
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, window.innerWidth || 1280, window.innerHeight || 720);
+      renderer.render(scene, camera);
+    }
   }
 
   function getState() {
@@ -2298,6 +3209,47 @@
       stopEmoteVisible: !!(stopEmoteBtn && !stopEmoteBtn.hidden),
       standVisible: !!(standBtn && !standBtn.hidden),
       standHintVisible: !!(standHintEl && !standHintEl.hidden),
+      xrSupported: supportsWebXR(),
+      xrButtonVisible: !!(xrEnterBtn && !xrEnterBtn.hidden),
+      xrPresenting: xrPresenting,
+      xrSessionActive: !!xrSession,
+      xrDeviceCanVR: deviceCanVR,
+      xrDeviceForm: deviceForm,
+      xrControllers: {
+        left: !!getXRHand('left'),
+        right: !!getXRHand('right')
+      },
+      xrRig: xrRig ? {
+        x: xrRig.position.x,
+        y: xrRig.position.y,
+        z: xrRig.position.z,
+        yaw: xrRig.rotation.y
+      } : null,
+      xrLaserVisible: !!(function () {
+        var r = getXRHand('right');
+        return r && r.laser && r.laser.visible;
+      }()),
+      xrPointerVisible: !!(vrPointerDot && vrPointerDot.visible),
+      xrHandCubesVisible: (function () {
+        var l = false;
+        var r = false;
+        for (var i = 0; i < xrControllers.length; i++) {
+          if (!xrControllers[i].cube) continue;
+          if (xrControllers[i].handedness === 'left' && xrControllers[i].cube.visible) l = true;
+          if (xrControllers[i].handedness === 'right' && xrControllers[i].cube.visible) r = true;
+        }
+        return { left: l, right: r };
+      }()),
+      vrMenuOpen: vrMenuOpen,
+      vrMenuHover: vrMenuHover,
+      vrMenuButtons: vrMenuButtons.map(function (b) {
+        return {
+          action: b.action,
+          label: b.label,
+          rect: { x: b.rect.x, y: b.rect.y, w: b.rect.w, h: b.rect.h }
+        };
+      }),
+      vrConfirmActive: vrConfirmActive,
       gamepadConnected: !!activeGamepad,
       remoteCount: Object.keys(remoteActors).length,
       remoteUsers: (function () {
@@ -2320,6 +3272,8 @@
             hands: actor.handsActive,
             flatHandsHidden: actor.avatarFlatHandsHidden,
             backfaceCount: actor.backfaces ? actor.backfaces.length : 0,
+            backfaceTransparentCorner: actor.backfaceTransparentCorner === true,
+            backfaceCenterOpaque: actor.backfaceCenterOpaque === true,
             facingYaw: actor.bodyGroup ? actor.bodyGroup.rotation.y : actor.yaw,
             x: actor.targetX,
             z: actor.targetZ,
@@ -2367,6 +3321,8 @@
     setStatus: setStatusText,
     flashStatus: flashStatus,
     setSeatStates: setSeatStates,
+    showVRConfirm: showVRConfirm,
+    clearVRConfirm: clearVRConfirm,
     sitAt: sitAt,
     standUp: standUp,
     triggerEmote: triggerEmote,

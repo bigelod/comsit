@@ -250,7 +250,20 @@ async function main() {
     }
     const termsStatus = await host.evaluate("fetch('/terms.html').then(function (r) { return r.status; })");
     if (termsStatus !== 200) throw new Error('Terms page status: ' + termsStatus);
-    console.log('OK legal footer + terms page');
+    const openSourceUi = await host.evaluate(`({
+      notice: document.getElementById('open-source-text').textContent,
+      linkText: document.getElementById('open-source-link').textContent,
+      href: document.getElementById('open-source-link').href,
+      inTitle: document.getElementById('title-screen').contains(document.getElementById('open-source-link')),
+      display: getComputedStyle(document.getElementById('open-source-link')).display
+    })`);
+    if (openSourceUi.notice !== 'comsit is open source.' ||
+        openSourceUi.linkText !== 'View the code on GitHub' ||
+        openSourceUi.href !== 'https://github.com/bigelod/comsit' ||
+        !openSourceUi.inTitle || openSourceUi.display === 'none') {
+      throw new Error('Title screen open-source link mismatch: ' + JSON.stringify(openSourceUi));
+    }
+    console.log('OK legal footer + terms page + open-source title link');
 
     // Host: join empty room -> No room -> Test -> create.
     await host.evaluate(`
@@ -536,12 +549,21 @@ async function main() {
       canvasH: document.getElementById('immersive-canvas').height,
       stopEmoteText: document.getElementById('immersive-stop-emote').textContent,
       stopEmoteHidden: document.getElementById('immersive-stop-emote').hidden,
-      gyroHidden: document.getElementById('immersive-gyro-toggle').hidden
+      gyroHidden: document.getElementById('immersive-gyro-toggle').hidden,
+      xrBtnHidden: document.getElementById('immersive-enter-vr').hidden,
+      xrBtnText: document.getElementById('immersive-enter-vr').textContent
     })`);
     if (!hostImm0.overlay || !hostImm0.inClass || !hostImm0.state.active || hostImm0.state.seatCount !== 10 ||
         hostImm0.emoteButtons !== 4 || hostImm0.canvasW < 100 || hostImm0.canvasH < 100 ||
-        hostImm0.stopEmoteText !== 'Stop emote' || hostImm0.stopEmoteHidden !== true || hostImm0.gyroHidden !== true) {
+        hostImm0.stopEmoteText !== 'Stop emote' || hostImm0.stopEmoteHidden !== true || hostImm0.gyroHidden !== true ||
+        hostImm0.xrBtnHidden !== false || hostImm0.xrBtnText !== 'Try PC VR') {
       throw new Error('Desktop immersive overlay/scene did not initialize correctly: ' + JSON.stringify(hostImm0));
+    }
+    // PC VR opt-in fallback: trying WebXR when unavailable/failing keeps regular immersive mode.
+    await host.evaluate("document.getElementById('immersive-enter-vr').click()");
+    await host.waitFor("document.getElementById('immersive-status').textContent.indexOf('Staying in immersive mode') >= 0 && window.ComsitImmersive.isActive() === true && window.ComsitImmersive.getState().xrPresenting === false", 'PC VR opt-in failure falls back to regular immersive', 2500);
+    if (await host.evaluate("document.getElementById('immersive-enter-vr').textContent") !== 'Try PC VR') {
+      throw new Error('PC VR opt-in button should remain available after a failed attempt');
     }
     await host.waitFor("window.__padQueries > 0", 'immersive polls gamepad', 3000);
     console.log('OK desktop immersive scene + seats + WebGL video texture');
@@ -634,9 +656,10 @@ async function main() {
       throw new Error('PC stand hint should hide when standing');
     }
 
-    // Gamepad A clicks the center reticle onto the seat in front -> sits again.
+    // Standing up puts the camera in front of seat 10 (toward the screen), so the
+    // center reticle now looks at the seat directly ahead: row 1 seat 5.
     await host.evaluate("window.__mockPad.buttons[0].pressed = true; window.__mockPad.buttons[0].value = 1;");
-    await host.waitFor("window.ComsitImmersive.getState().seat === 10", 'gamepad A clicks seat', 2000);
+    await host.waitFor("window.ComsitImmersive.getState().seat === 5", 'gamepad A clicks seat 5 ahead after standing in front of seat 10', 2000);
     await host.evaluate("window.__mockPad.buttons[0].pressed = false; window.__mockPad.buttons[0].value = 0;");
     await delay(120);
     await pressSpace(host);
@@ -814,8 +837,9 @@ async function main() {
     })()`, 'guest sees host standing remote avatar', 6000);
     const hostSeesGuest = await host.evaluate("window.ComsitImmersive.getState().remoteUsers[0]");
     if (Math.abs(hostSeesGuest.x - (-2.3)) > 0.25 || Math.abs(hostSeesGuest.z - 2.52) > 0.25 ||
-        hostSeesGuest.label.indexOf('Daven (1)') < 0) {
-      throw new Error('Host remote guest placement/label mismatch: ' + JSON.stringify(hostSeesGuest));
+        hostSeesGuest.label.indexOf('Daven (1)') < 0 ||
+        hostSeesGuest.backfaceTransparentCorner !== true || hostSeesGuest.backfaceCenterOpaque !== true) {
+      throw new Error('Host remote guest placement/label/backface silhouette mismatch: ' + JSON.stringify(hostSeesGuest));
     }
     console.log('OK presence sync + remote billboard avatars + 2D seated default');
 
@@ -828,6 +852,16 @@ async function main() {
       var u = window.ComsitImmersive.getState().remoteUsers[0];
       return u && u.worldSeat === 0 && u.seated === false && u.mode === 'immersive';
     })()`, 'host sees guest stand', 5000);
+    // Guest stood in front of seat 2 (face toward the screen); turn around to sit back.
+    await guest2.evaluate(`
+      (function () {
+        var s = document.getElementById('immersive-touch');
+        s.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 24, pointerType: 'mouse', button: 0, buttons: 1, clientX: 300, clientY: 300, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointermove', { pointerId: 24, pointerType: 'mouse', button: 0, buttons: 1, clientX: 1500, clientY: 300, bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointerup', { pointerId: 24, pointerType: 'mouse', button: 0, buttons: 0, clientX: 1500, clientY: 300, bubbles: true }));
+      })()
+    `);
+    await guest2.waitFor("Math.abs(window.ComsitImmersive.getState().yaw) > 3.0", 'guest turns around to face seat 2', 2000);
     const guestSeatPoint = await guest2.evaluate("window.ComsitImmersive.projectSeat(2)");
     if (!guestSeatPoint || !guestSeatPoint.inFront) throw new Error('Guest seat 2 should be in view: ' + JSON.stringify(guestSeatPoint));
     await guest2.evaluate(`
@@ -1177,10 +1211,11 @@ async function main() {
       emoteToggle: document.getElementById('immersive-emotes-toggle').textContent,
       fullscreen: document.getElementById('immersive-fullscreen').textContent,
       options: document.getElementById('immersive-options-toggle').textContent,
-      exit: document.getElementById('immersive-exit').textContent
+      exit: document.getElementById('immersive-exit').textContent,
+      xrBtnHidden: document.getElementById('immersive-enter-vr').hidden
     })`);
     if (!mobileImm.overlay || mobileImm.emoteToggle !== 'Emotes' || mobileImm.fullscreen !== 'Fullscreen' ||
-        mobileImm.options !== 'Options' || mobileImm.exit !== 'Flat 2D') {
+        mobileImm.options !== 'Options' || mobileImm.exit !== 'Flat 2D' || mobileImm.xrBtnHidden !== true) {
       throw new Error('Mobile immersive top icons mismatch: ' + JSON.stringify(mobileImm));
     }
     // Phone HUD fades when the screen is untouched, and wakes on touch input.
@@ -1333,10 +1368,192 @@ async function main() {
     await vr.open();
     await vr.init();
     await vr.addInitScript(`
-      Object.defineProperty(navigator, 'xr', {
-        configurable: true,
-        value: { isSessionSupported: function () { return Promise.resolve(true); } }
-      });
+      (function () {
+        function resolved() { return Promise.resolve(); }
+        if (window.WebGLRenderingContext && window.WebGLRenderingContext.prototype) {
+          window.WebGLRenderingContext.prototype.makeXRCompatible = resolved;
+        }
+        if (window.WebGL2RenderingContext && window.WebGL2RenderingContext.prototype) {
+          window.WebGL2RenderingContext.prototype.makeXRCompatible = resolved;
+        }
+        function perspectiveMatrix(fov, aspect, near, far) {
+          var f = 1 / Math.tan(fov / 2);
+          var nf = 1 / (near - far);
+          return new Float32Array([
+            f / aspect, 0, 0, 0,
+            0, f, 0, 0,
+            0, 0, (far + near) * nf, -1,
+            0, 0, 2 * far * near * nf, 0
+          ]);
+        }
+        function transformMatrix(x, y, z, yaw) {
+          var c = typeof yaw === 'number' ? Math.cos(yaw) : 1;
+          var s = typeof yaw === 'number' ? Math.sin(yaw) : 0;
+          return new Float32Array([
+            c, 0, -s, 0,
+            0, 1, 0, 0,
+            s, 0, c, 0,
+            x, y, z, 1
+          ]);
+        }
+        var eyeProj = perspectiveMatrix(1.2, 1.6, 0.05, 220);
+        var eyeTransform = transformMatrix(0, 1.6, 0);
+
+        function makeFrame(s) {
+          return {
+            session: s,
+            getViewerPose: function () {
+              return {
+                views: [
+                  { transform: { matrix: eyeTransform }, projectionMatrix: eyeProj, viewport: { x: 0, y: 0, width: 640, height: 400 } },
+                  { transform: { matrix: eyeTransform }, projectionMatrix: eyeProj, viewport: { x: 640, y: 0, width: 640, height: 400 } }
+                ]
+              };
+            },
+            getPose: function (space) {
+              var m = s._poses.get(space);
+              return m ? { transform: { matrix: m } } : null;
+            }
+          };
+        }
+
+        function createSession() {
+          var listeners = {};
+          var poses = new Map();
+          var s = {
+            visibilityState: 'visible',
+            inputSources: [],
+            renderState: {},
+            _poses: poses,
+            _ended: false,
+            addEventListener: function (type, fn) {
+              if (!listeners[type]) listeners[type] = [];
+              listeners[type].push(fn);
+            },
+            removeEventListener: function (type, fn) {
+              if (!listeners[type]) return;
+              listeners[type] = listeners[type].filter(function (f) { return f !== fn; });
+            },
+            dispatchEvent: function (ev) {
+              var list = listeners[ev.type] ? listeners[ev.type].slice() : [];
+              for (var i = 0; i < list.length; i++) {
+                try { list[i](ev); } catch (err) { console.error(err); }
+              }
+              return true;
+            },
+            updateRenderState: function (state) {
+              this.renderState = Object.assign(this.renderState || {}, state);
+            },
+            requestReferenceSpace: function () {
+              return Promise.resolve({ __fakeReferenceSpace: true });
+            },
+            requestAnimationFrame: function (cb) {
+              return window.requestAnimationFrame(function (time) {
+                cb(time, makeFrame(s));
+              });
+            },
+            cancelAnimationFrame: function (id) {
+              window.cancelAnimationFrame(id);
+            },
+            end: function () {
+              if (s._ended) return Promise.resolve();
+              s._ended = true;
+              s.dispatchEvent({ type: 'end', session: s });
+              return Promise.resolve();
+            }
+          };
+          return s;
+        }
+
+        function makeButton() {
+          return { pressed: false, touched: false, value: 0 };
+        }
+        function makeGamepad() {
+          var buttons = [];
+          for (var i = 0; i < 6; i++) buttons.push(makeButton());
+          return {
+            mapping: 'xr-standard',
+            connected: true,
+            index: 0,
+            axes: [0, 0, 0, 0],
+            buttons: buttons
+          };
+        }
+
+        var fake = {
+          session: null,
+          controllers: {},
+          addController: function (hand, x, y, z) {
+            var s = window.__fakeXRSession;
+            var source = {
+              handedness: hand,
+              targetRayMode: 'tracked-pointer',
+              profiles: ['generic-trigger'],
+              targetRaySpace: { __fakeSpace: hand },
+              gripSpace: null,
+              hand: null,
+              gamepad: makeGamepad()
+            };
+            var px = x == null ? (hand === 'left' ? -0.25 : 0.25) : x;
+            var py = y == null ? 1.55 : y;
+            var pz = z == null ? -0.35 : z;
+            s._poses.set(source.targetRaySpace, transformMatrix(px, py, pz));
+            s.inputSources.push(source);
+            fake.controllers[hand] = source;
+            s.dispatchEvent({ type: 'inputsourceschange', added: [source], removed: [], session: s });
+            return source;
+          },
+          setControllerPosition: function (hand, x, y, z, yaw) {
+            var src = fake.controllers[hand];
+            if (!src || !window.__fakeXRSession) return;
+            window.__fakeXRSession._poses.set(src.targetRaySpace, transformMatrix(x, y, z, yaw));
+          },
+          setStick: function (hand, x, y) {
+            var src = fake.controllers[hand];
+            if (!src) return;
+            src.gamepad.axes[2] = x;
+            src.gamepad.axes[3] = y;
+          },
+          pressButton: function (hand, index, pressed) {
+            var src = fake.controllers[hand];
+            if (!src || !src.gamepad.buttons[index]) return;
+            src.gamepad.buttons[index].pressed = !!pressed;
+            src.gamepad.buttons[index].value = pressed ? 1 : 0;
+          },
+          triggerSelect: function (hand) {
+            var src = fake.controllers[hand];
+            var s = window.__fakeXRSession;
+            if (!src || !s) return;
+            s.dispatchEvent({ type: 'selectstart', inputSource: src, session: s });
+            s.dispatchEvent({ type: 'selectend', inputSource: src, session: s });
+          }
+        };
+        window.__fakeXR = fake;
+
+        Object.defineProperty(navigator, 'xr', {
+          configurable: true,
+          value: {
+            isSessionSupported: function (mode) {
+              return Promise.resolve(mode === 'immersive-vr' || mode === 'immersive-ar');
+            },
+            addEventListener: function () {},
+            requestSession: function () {
+              var s = createSession();
+              window.__fakeXRSession = s;
+              fake.session = s;
+              fake.controllers = {};
+              return Promise.resolve(s);
+            }
+          }
+        });
+        window.XRWebGLLayer = function (sessionArg, gl, layerInit) {
+          this.framebuffer = null;
+          this.antialias = layerInit && layerInit.antialias;
+          this.getViewport = function (view) {
+            return (view && view.viewport) || { x: 0, y: 0, width: 800, height: 600 };
+          };
+        };
+      })();
     `);
     await vr.navigate(serverUrl + '?debug=device');
     await vr.send('Page.bringToFront');
@@ -1369,6 +1586,110 @@ async function main() {
       throw new Error('VR device must never leave immersive mode: ' + JSON.stringify(vrStill));
     }
     console.log('OK VR device always immersive (no flat escape)');
+
+    // Phase C: WebXR session, controllers, laser-pointer menu, seat click, sticks.
+    const vrEnterUi = await vr.evaluate(`({
+      visible: window.ComsitImmersive.getState().xrButtonVisible,
+      hidden: document.getElementById('immersive-enter-vr').hidden,
+      text: document.getElementById('immersive-enter-vr').textContent
+    })`);
+    if (!vrEnterUi.visible || vrEnterUi.hidden || vrEnterUi.text !== 'Enter VR') {
+      throw new Error('VR device should show Enter VR button: ' + JSON.stringify(vrEnterUi));
+    }
+    await vr.evaluate("document.getElementById('immersive-enter-vr').click()");
+    await vr.waitFor("window.ComsitImmersive.getState().xrPresenting === true && window.ComsitImmersive.getState().xrSessionActive === true", 'WebXR session starts', 6000);
+    await vr.waitFor("window.ComsitImmersive.getState().xrButtonVisible === false", 'Enter VR button hidden while in XR', 1500);
+    await vr.evaluate("window.__fakeXR.addController('left'); window.__fakeXR.addController('right');");
+    await vr.waitFor(`(function () {
+      var s = window.ComsitImmersive.getState();
+      return s.xrControllers.left === true && s.xrControllers.right === true &&
+        s.xrHandCubesVisible.left === true && s.xrHandCubesVisible.right === true;
+    })()`, 'WebXR controllers connect + hand cubes show', 3000);
+    // Left controller Y toggles the menu popup open and closed.
+    await vr.evaluate("window.__fakeXR.pressButton('left', 5, true)");
+    await vr.waitFor("window.ComsitImmersive.getState().vrMenuOpen === true", 'left controller Y opens VR menu', 2000);
+    await vr.evaluate("window.__fakeXR.pressButton('left', 5, false)");
+    await delay(140);
+    await vr.evaluate("window.__fakeXR.pressButton('left', 5, true)");
+    await vr.waitFor("window.ComsitImmersive.getState().vrMenuOpen === false", 'left controller Y closes VR menu', 2000);
+    await vr.evaluate("window.__fakeXR.pressButton('left', 5, false)");
+    await delay(160);
+    // Open menu and click the Stand up button using right-controller laser hover + trigger.
+    await vr.evaluate("window.__fakeXR.pressButton('left', 5, true)");
+    await vr.waitFor("window.ComsitImmersive.getState().vrMenuOpen === true", 'VR menu reopens for laser menu test', 2000);
+    await vr.evaluate("window.__fakeXR.pressButton('left', 5, false)");
+    await delay(120);
+    const standMenuRect = await vr.evaluate("(function () { var s = window.ComsitImmersive.getState(); var b = s.vrMenuButtons.filter(function (x) { return x.action === 'stand'; })[0]; return b && b.rect; })()");
+    if (!standMenuRect) throw new Error('VR menu should include Stand up while seated');
+    const menuAim = (rect) => {
+      const cx = rect.x + rect.w / 2;
+      const cy = rect.y + rect.h / 2;
+      return {
+        x: (cx / 1024 - 0.5) * 1.28,
+        y: 1.55 + (0.5 - cy / 640) * 0.8
+      };
+    };
+    const standAim = menuAim(standMenuRect);
+    await vr.evaluate(`window.__fakeXR.setControllerPosition('right', ${standAim.x}, ${standAim.y}, -0.35)`);
+    await vr.waitFor("window.ComsitImmersive.getState().vrMenuHover === 'stand' && window.ComsitImmersive.getState().xrPointerVisible === true && window.ComsitImmersive.getState().xrLaserVisible === true", 'right laser hovers Stand up menu button', 2500);
+    await vr.evaluate("window.__fakeXR.triggerSelect('right')");
+    await vr.waitFor("window.ComsitImmersive.getState().seat === 0 && window.ComsitImmersive.getState().vrMenuOpen === false", 'right trigger clicks Stand up in VR menu', 3000);
+    // Standing in front of seat 2 faces the screen; aim the controller back at the
+    // chair (yaw PI) to sit via the right trigger laser ray.
+    await vr.evaluate("window.__fakeXR.setControllerPosition('right', 0, 1.2, -0.3, Math.PI)");
+    await delay(140);
+    await vr.evaluate("window.__fakeXR.triggerSelect('right')");
+    await vr.waitFor("window.ComsitImmersive.getState().seat === 2", 'right trigger laser clicks seat 2 behind after standing in front', 3000);
+    await vr.evaluate("window.ComsitImmersive.standUp()");
+    await vr.waitFor("window.ComsitImmersive.getState().seat === 0", 'VR stand before stick movement', 2000);
+    // Left stick move, right stick turn left/right.
+    const vrRigBefore = await vr.evaluate("window.ComsitImmersive.getState().xrRig");
+    await vr.evaluate("window.__fakeXR.setStick('left', 0, -1)");
+    await delay(320);
+    await vr.evaluate("window.__fakeXR.setStick('left', 0, 0)");
+    const vrRigAfter = await vr.evaluate("window.ComsitImmersive.getState().xrRig");
+    if (!(vrRigAfter.z < vrRigBefore.z - 0.25)) {
+      throw new Error('VR left stick should move rig forward: ' + JSON.stringify({ vrRigBefore, vrRigAfter }));
+    }
+    const vrYawBefore = await vr.evaluate("window.ComsitImmersive.getState().yaw");
+    await vr.evaluate("window.__fakeXR.setStick('right', 0.8, 0)");
+    await delay(280);
+    await vr.evaluate("window.__fakeXR.setStick('right', 0, 0)");
+    const vrYawAfter = await vr.evaluate("window.ComsitImmersive.getState().yaw");
+    if (!(vrYawAfter < vrYawBefore - 0.1)) {
+      throw new Error('VR right stick should turn rig: ' + JSON.stringify({ vrYawBefore, vrYawAfter }));
+    }
+    // Menu laser click Close, then Exit VR ends the WebXR session and restores flat immersive.
+    await vr.evaluate("window.__fakeXR.pressButton('left', 5, true)");
+    await vr.waitFor("window.ComsitImmersive.getState().vrMenuOpen === true", 'VR menu opens for close/exit', 2000);
+    await vr.evaluate("window.__fakeXR.pressButton('left', 5, false)");
+    await delay(120);
+    const closeRect = await vr.evaluate("(function () { var s = window.ComsitImmersive.getState(); var b = s.vrMenuButtons.filter(function (x) { return x.action === 'close'; })[0]; return b && b.rect; })()");
+    if (!closeRect) throw new Error('VR menu should include Close');
+    const closeAim = menuAim(closeRect);
+    await vr.evaluate(`window.__fakeXR.setControllerPosition('right', ${closeAim.x}, ${closeAim.y}, -0.35)`);
+    await vr.waitFor("window.ComsitImmersive.getState().vrMenuHover === 'close'", 'right laser hovers Close', 2500);
+    await vr.evaluate("window.__fakeXR.triggerSelect('right')");
+    await vr.waitFor("window.ComsitImmersive.getState().vrMenuOpen === false", 'right trigger clicks Close', 2000);
+    // In-headset host confirm dialog renders in the VR menu and is clickable by laser.
+    await vr.evaluate("window.ComsitImmersive.showVRConfirm('Leave? This will close the room for everyone.')");
+    await vr.waitFor("window.ComsitImmersive.getState().vrConfirmActive === true && window.ComsitImmersive.getState().vrMenuOpen === true", 'VR confirm dialog appears in menu', 1500);
+    const confirmNoRect = await vr.evaluate("(function () { var s = window.ComsitImmersive.getState(); var b = s.vrMenuButtons.filter(function (x) { return x.action === 'confirm-no'; })[0]; return b && b.rect; })()");
+    if (!confirmNoRect) throw new Error('VR confirm should include NO');
+    const confirmNoAim = menuAim(confirmNoRect);
+    await vr.evaluate(`window.__fakeXR.setControllerPosition('right', ${confirmNoAim.x}, ${confirmNoAim.y}, -0.35)`);
+    await vr.waitFor("window.ComsitImmersive.getState().vrMenuHover === 'confirm-no'", 'right laser hovers VR confirm NO', 2500);
+    await vr.evaluate("window.__fakeXR.triggerSelect('right')");
+    await vr.waitFor("window.ComsitImmersive.getState().vrConfirmActive === false && window.ComsitImmersive.getState().vrMenuOpen === true", 'VR confirm NO clears and returns to menu', 2000);
+    const exitXrRect = await vr.evaluate("(function () { var s = window.ComsitImmersive.getState(); var b = s.vrMenuButtons.filter(function (x) { return x.action === 'exit-xr'; })[0]; return b && b.rect; })()");
+    if (!exitXrRect) throw new Error('VR menu should include Exit VR');
+    const exitXrAim = menuAim(exitXrRect);
+    await vr.evaluate(`window.__fakeXR.setControllerPosition('right', ${exitXrAim.x}, ${exitXrAim.y}, -0.35)`);
+    await vr.waitFor("window.ComsitImmersive.getState().vrMenuHover === 'exit-xr'", 'right laser hovers Exit VR', 2500);
+    await vr.evaluate("window.__fakeXR.triggerSelect('right')");
+    await vr.waitFor("window.ComsitImmersive.getState().xrPresenting === false && window.ComsitImmersive.getState().xrSessionActive === false", 'Exit VR ends WebXR session', 4000);
+    await vr.waitFor("window.ComsitImmersive.isActive() === true && window.ComsitImmersive.getState().vrMenuOpen === false", 'flat immersive remains after WebXR session ends', 2000);
+    console.log('OK Phase C WebXR session + controller sticks/laser menu/seat click + Exit VR');
 
     // Detection test override: ?device=flat opts a headset-capable browser out of VR-only mode.
     await vr.navigate(serverUrl + '?device=flat&debug=device');
