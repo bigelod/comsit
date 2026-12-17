@@ -2,6 +2,8 @@
 
 Virtually sit together with friends or family online. comsit is a simple, no-account watch-together web app: one person shares a screen, tab, or mobile camera, and everyone else joins a private room with a Room name and shared Code.
 
+Created with OpenCode GO DeepSeek V4.1 Flash
+
 comsit is open source under the MIT License: **https://github.com/bigelod/comsit**
 
 ## Features
